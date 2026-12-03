@@ -18,6 +18,7 @@
 
 namespace {
 const unsigned int STATUS_REGISTER = 0x8000;
+unsigned int readChunkBytes = I2C_READ_CHUNK_BYTES;
 
 // The sensor sends each 16-bit word most-significant byte first.
 void writeWord(uint16_t word) {
@@ -25,6 +26,12 @@ void writeWord(uint16_t word) {
   Wire.write(static_cast<uint8_t>(word & 0xFF));
 }
 } // namespace
+
+bool MLX90640_SetReadChunkBytes(unsigned int bytes) {
+  if (bytes != 32 && bytes != 128) { return false; }
+  readChunkBytes = bytes;
+  return true;
+}
 
 void MLX90640_I2CInit() {
   // The sketch configures Wire once, with the project's ESP32 pins.
@@ -38,8 +45,8 @@ int MLX90640_I2CRead(uint8_t deviceAddress, unsigned int startAddress,
   unsigned int wordsRead = 0;
   while (wordsRead < wordCount) {
     unsigned int chunkWords = wordCount - wordsRead;
-    if (chunkWords > I2C_READ_CHUNK_BYTES / 2) {
-      chunkWords = I2C_READ_CHUNK_BYTES / 2;
+    if (chunkWords > readChunkBytes / 2) {
+      chunkWords = readChunkBytes / 2;
     }
     const unsigned int chunkBytes = chunkWords * 2;
     Wire.beginTransmission(deviceAddress);

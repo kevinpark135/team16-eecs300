@@ -18,8 +18,11 @@
 
 #include <stdint.h>
 
-// A small, even chunk fits the ESP32 Wire receive buffer.
+// Preserve the standalone default; integrated selects 128 bytes after sizing Wire.
 const unsigned int I2C_READ_CHUNK_BYTES = 32;
+
+// Set during initialization. The Wire buffer must fit the selected size.
+bool MLX90640_SetReadChunkBytes(unsigned int bytes);
 
 void MLX90640_I2CInit();
 // REQUIRES: data has room for wordCount words; addresses are sensor word addresses.

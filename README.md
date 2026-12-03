@@ -2,8 +2,9 @@
 
 ## Integrated Counter
 
-The integrated sketch runs the latest 16x8 LiDAR tracker and the thermal blob detector
-on the same ESP32. LiDAR produces completed A/B passage events with a track ID and an
+The integrated sketch reads one 8x8 LiDAR and one MLX90640 thermal camera
+on the same ESP32. It reuses the tracker's 16x8 field with only its left half active.
+LiDAR produces completed A/B passage events with a track ID and an
 increasing event sequence. Thermal supplies supporting counts, not directions.
 
 The integrated sketch uses the same LiDAR tracker and 30 mm lower distance cutoff as
@@ -12,11 +13,12 @@ the standalone LiDAR sketch. It shares the thermal-only mode's 20-frame calibrat
 
 | File | Role |
 | --- | --- |
-| [integrated.ino](integrated/integrated.ino) | Runs the dual-LiDAR and thermal counter. |
-| [integrated_single.ino](integrated_single/integrated_single.ino) | Reads one LiDAR on LPn GPIO26 and validates its passage events with thermal frames. |
+| [integrated.ino](integrated/integrated.ino) | Runs one LiDAR plus thermal validation and publishes final counts to the wireless task. |
+| [WirelessCommunication.cpp](integrated/WirelessCommunication.cpp) | Connects to the server and exchanges status and reset commands in a separate FreeRTOS task. |
+| [server.ino](server/server.ino) | Creates the Wi-Fi AP, displays received counts, and sends reset requests. |
+| [sharedVariable.h](integrated/sharedVariable.h) | Keeps Wi-Fi settings, shared message types, parsing, and formatting in one header used by both boards. |
 | [passageCounter.hpp](integrated/passageCounter.hpp) | Groups completed passages, validates thermal evidence, and updates IN/OUT/occupancy or rejects unresolved groups. |
 | [systemConfig.hpp](integrated/systemConfig.hpp) | Defines polling and reporting intervals and selects passage-validation settings. |
-| [passageCounter_test.cpp](misc/tests/passageCounter_test.cpp) | Exercises thermal stability, mismatches, timeouts, resets, replay protection, and the actual LiDAR-to-fusion pipeline using synthetic data. |
 
 Completed LiDAR events arriving within 200 ms are collected as one group. After that
 collection interval, a group can be accepted if both sensor inputs are fresh and there
@@ -49,23 +51,111 @@ existing overlap and connected-region limitations still apply.
 
 The default serial output is a summary of final IN, OUT, CENTROID, OCCUPANCY, THERMAL,
 PENDING, and REJECTED. `--` means unavailable/stale (or an unstable thermal count), not zero.
-`SHOW_FOV = true` in `integrated.ino` enables the dual distance grid. In the single build,
-send `g` to toggle its 8x8 grid. Send `r` to clear
+Send `g` to the sensor board to toggle its 8x8 grid. Send `r` to clear
 final counts, pending decisions, and stored positive thermal evidence while preserving
-backgrounds and tracks. Send `R` to restart both background calibrations. Occupancy is
+backgrounds and tracks. Send `R` to reboot the sensor ESP32; both backgrounds are
+recalibrated after startup. Occupancy is
 initial occupancy plus IN minus OUT and is signed.
 
-Open `integrated/integrated.ino` directly in Arduino IDE, or build with
-`make firmware-integrated`. For the backup, connect one LiDAR to the left connector
-(`LPn` on GPIO26) and connect the thermal camera. Open
-`integrated_single/integrated_single.ino` or build with `make firmware-integrated-single`.
-The backup runs the same passage validation using the active 8x8 view on the left
-side of the 16x8 field. PC viewer sources remain under `thermal/` and are excluded
-from the ESP32 sketch. Shared files in `integrated/` are synchronized copies: edit the
-canonical LiDAR headers under `lidar/` and thermal sources under
-`thermal/`, then run `make sync-integrated` before direct Arduino IDE compilation.
-The firmware Makefile target synchronizes automatically, and `make test-integrated`
-checks that copies match.
+Open `integrated/integrated.ino` in Arduino IDE and upload it to the sensor board.
+The sketch reads shared headers directly from `lidar/` and
+`thermal/MLX90640_Thermal_Camera/`; no source-copy or staging step is needed.
+`thermalSources.cpp` includes the thermal implementations for the integrated build.
+The sensor board requires the SparkFun VL53L5CX Arduino Library and the ESP32 board
+package. PC viewer sources are not part of this firmware.
+
+## Integrated I2C Configuration
+
+The integrated firmware uses **128-byte I2C transfers for both LiDAR and thermal**.
+The Wire buffer is explicitly set to 128 bytes before I2C initialization. The LiDAR
+packet size is set after successful sensor initialization, and thermal read size is
+selected once during setup. Neither sensor switches back to 32-byte transfers.
+
+LiDAR remains at 8x8 / 15 Hz, thermal refresh remains at `0x04`, and the shared I2C
+clock remains at 400 kHz. These packet-size settings do not change the sensors'
+measurement frequencies or the detection/counting rules. The temporary `p` comparison,
+`[perf]` output, and timing measurements have been removed.
+
+The standalone thermal sketch retains its existing 32-byte default in the shared
+driver; the integrated sketch explicitly selects 128 bytes. No standalone behavior
+is changed by the integrated setting.
+
+## Wireless File Layout
+
+The communication files follow the Lab 07 client/server layout:
+
+```text
+integrated/
+  integrated.ino             # Existing sensor setup, polling, counters, and commands
+  WirelessCommunication.h    # Communication function declarations
+  WirelessCommunication.cpp  # Wi-Fi task, sending status, receiving commands
+  sharedVariable.h           # Wi-Fi settings and shared message definitions
+  passageCounter.hpp         # Existing thermal validation and final counts
+  systemConfig.hpp           # Existing sensor and counter settings
+  thermalSources.cpp         # Thermal implementation includes
+server/
+  server.ino                 # Server connection, state, output, and commands
+```
+
+`init_wifi_task()` starts communication, `update_shared_status()` passes the current
+results to the communication task, and `read_server_command()` returns a received
+command to the sensor loop. FreeRTOS queues transfer copies between the tasks.
+All server state is kept inside `server.ino`. No separate shared-code directory or
+server state header is needed.
+
+## Wireless Server
+
+Upload `server/server.ino` to a second ESP32. This board needs only the ESP32 board
+package. Open its Serial Monitor at **115200 baud**. Both sketches share the network
+settings at the top of `integrated/sharedVariable.h`:
+
+- Wi-Fi AP: `team16`
+- Password: `team16final`
+- Server address: `192.168.4.1`, TCP port `80` (newline-delimited data, not HTTP)
+- Status transmission and server display: every 500 ms
+
+The server creates the network and the sensor joins it automatically. Powering the
+server first is convenient; the client also retries when the server is unavailable.
+No external router or Internet connection is needed. Keep `integrated/`, `server/`,
+`lidar/`, and `thermal/` together when copying the project. The server includes
+`../integrated/sharedVariable.h` so both boards use the same settings and message format.
+
+The server starts in counts-only mode. Each update is one line, with a blank line
+between updates:
+
+```text
+IN: 12    OUT: 8    OCCUPANCY: 4
+
+IN: 12    OUT: 8    OCCUPANCY: 4
+```
+
+| Serial input on the server | Result |
+| --- | --- |
+| `d` | Show only the integrated calibration/status line, with a blank line between updates. |
+| `D` | Return to IN, OUT, and occupancy on one line. |
+| `r` | Request a count reset on the sensor; keep background calibration and tracks. |
+| `R` | Request a hard reset of the sensor ESP32 with `ESP.restart()`. The server stays running. |
+
+Serial Monitor may append a newline; it is ignored. The sensor's local `r` and `R`
+commands have the same reset behavior. Its local `g` command controls only its local
+grid display. Server debug mode reproduces the integrated default status line,
+including IN, OUT, CENTROID, OCCUPANCY, THERMAL, PENDING, REJECTED, and thermal errors.
+
+The sensor remains the source of the final counts. The server replaces its displayed
+values with each newer snapshot; it does not add incoming totals. If no newer snapshot
+arrives for 2500 ms, counts display `--`. Reconnecting restores the latest totals.
+The network task exchanges copies through FreeRTOS queues and never reads sensor or
+counter objects directly, so reconnect waits do not run in the sensor loop.
+
+Reset requests are acknowledged in telemetry and retried with the same command ID.
+The sensor rejects duplicates, expired commands, and commands for an earlier boot.
+Requests are accepted only while the sensor is connected with fresh telemetry and
+expire after at most five seconds. The server waits for an updated snapshot rather
+than clearing only its own display. `R` restarts the sensor after a short acknowledgement
+window; it clears RAM counts and restarts both calibrations. Counts are not saved to flash.
+
+Firmware compilation and host simulations do not establish physical Wi-Fi range,
+reconnection performance, or sensor accuracy. Check those with both boards powered.
 
 ## Single LiDAR
 
@@ -238,65 +328,15 @@ The monitor prints `BLOBS: n` for the current frame or `BLOBS: --` while a count
 | [packetReader.hpp](thermal/packetReader.hpp) | Reconstructs temperature packets from serial bytes. |
 | [floatPacket.hpp](thermal/floatPacket.hpp) | Defines the temperature packet and payload size. |
 
-## Build
+## Build and Verification
 
-| File | Role |
-| --- | --- |
-| [Makefile](Makefile) | Builds the viewer and ESP32 firmware and removes generated files. |
-| [thermal/Makefile](thermal/Makefile) | Builds the SDL thermal viewer. |
+Use Arduino IDE with the ESP32 board package installed. Select each board's port before
+uploading `integrated/integrated.ino` or `server/server.ino`. The sensor board also needs
+the SparkFun VL53L5CX Arduino Library. The server has no external library dependency.
+The standalone single-LiDAR sketch remains `lidar/lidar.ino`.
 
-## Important CLIs
-
-Run these commands from the repository root:
-
-### Thermal Viewer: Compile and Run
-
-```sh
-make viewer                     # Compile thermaltest (same as make)
-ls /dev/cu.*                    # Find the serial device on macOS
-./build/thermaltest /dev/cu.usbserial-0001
-```
-
-Replace `/dev/cu.usbserial-0001` with the device listed for your board.
-To compile and launch in one command:
-
-```sh
-make viewer && ./build/thermaltest /dev/cu.usbserial-0001
-```
-
-The viewer needs the thermal binary firmware (`make firmware-thermal-binary`),
-uploaded to the board. For an Arduino IDE upload, set `THERMAL_BLOB_COUNT_MODE` to `0`
-in `Thermal_Config.h` and leave `THERMAL_DIAGNOSTIC_MODE` at `0`. Close Serial Monitor before opening the viewer
-so only one program uses the serial port.
-
-### Main Makefile Commands
-
-```sh
-make                            # Build the SDL viewer
-make viewer                     # Explicitly build the SDL viewer
-make firmware                   # Build all firmware variants
-make firmware-lidar             # Build dual LiDAR firmware
-make firmware-single-lidar      # Build single LiDAR firmware
-make firmware-integrated        # Build the integrated counter
-make firmware-integrated-single # Build the one-LiDAR and thermal backup
-make firmware-thermal           # Build all three thermal output modes
-make firmware-thermal-count     # Build thermal-only blob counts for Serial Monitor
-make firmware-thermal-binary    # Build thermal firmware for the SDL viewer
-make firmware-thermal-diagnostic # Build human-readable thermal diagnostics
-make stage-integrated           # Collect integrated sketch files without compiling
-make test-lidar                 # Run single- and multi-object synthetic LiDAR checks
-make sync-integrated            # Refresh shared files for direct Arduino IDE upload
-make test-integrated            # Check source copies and run synthetic fusion checks
-make clean                      # Remove the build directory
-```
-
-The viewer is saved as `build/thermaltest`; firmware output is saved under `build/firmware/`. Firmware targets compile without uploading to the board.
-
-The viewer requires a C++17 compiler and SDL2 with `sdl2-config`. Firmware builds require Arduino CLI, the ESP32 board package, and the SparkFun VL53L5CX library.
-
-The default board is `esp32:esp32:esp32`. Override `FQBN`, `ARDUINO_CLI`, `ARDUINO_DATA`, or `LIDAR_LIBRARY` when needed:
-
-```sh
-make firmware-lidar FQBN=esp32:esp32:esp32
-make firmware-lidar ARDUINO_CLI="/path/to/arduino-cli"
-```
+Verification covers ESP32 firmware compilation and host simulations of packets,
+client/server communication, output modes, reset commands, and the sensor-to-server
+count pipeline. The host-only tests and their simulated Arduino/FreeRTOS support
+files are kept outside the product repository. Physical board testing is still
+needed to verify wireless behavior and sensor accuracy.

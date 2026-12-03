@@ -1,4 +1,4 @@
 // Arduino compiles source files from the active sketch folder.
-#include "../integrated/MLX90640_API.cpp"
-#include "../integrated/MLX90640_I2C_Driver.cpp"
-#include "../integrated/thermalCamera.cpp"
+#include "../thermal/MLX90640_Thermal_Camera/MLX90640_API.cpp"
+#include "../thermal/MLX90640_Thermal_Camera/MLX90640_I2C_Driver.cpp"
+#include "../thermal/MLX90640_Thermal_Camera/thermalCamera.cpp"
