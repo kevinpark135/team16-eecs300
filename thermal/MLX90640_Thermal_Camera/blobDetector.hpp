@@ -37,6 +37,9 @@ struct DetectorConfig
     std::size_t minBlobArea = 4;
     Roi roi{};
     std::chrono::milliseconds staleTimeout{2000};
+    // Leave the floor at the lowest finite value when no filter is needed.
+    float minForegroundTemperatureC = std::numeric_limits<float>::lowest();
+    bool splitJoinedBlobs = false;
 
     // At least half the calibration frames (rounded up) must be finite.
     std::size_t minimumBackgroundSamples() const
@@ -44,6 +47,18 @@ struct DetectorConfig
         return calibrationFrames / 2 + calibrationFrames % 2;
     }
 };
+
+// Use the same doorway settings with and without LiDAR.
+inline DetectorConfig doorwayBlobSettings()
+{
+    DetectorConfig settings;
+    settings.calibrationFrames = 20;
+    settings.deltaThresholdC = 4.0f;
+    settings.minBlobArea = 8;
+    settings.minForegroundTemperatureC = 27.0f;
+    settings.splitJoinedBlobs = true;
+    return settings;
+}
 
 enum class DetectionStatus
 {
@@ -130,7 +145,7 @@ struct FrameResult
     }
 };
 
-// Shared temperature detector for the desktop viewer and integrated ESP32 sketch.
+// Shared temperature detector for the viewer and ESP32 sketches.
 class BlobDetector
 {
 public:
@@ -141,6 +156,7 @@ public:
         const Roi &roi = config_.roi;
         if (config_.calibrationFrames == 0 || config_.minBlobArea == 0 ||
             !std::isfinite(config_.deltaThresholdC) || config_.deltaThresholdC < 0.0f ||
+            !std::isfinite(config_.minForegroundTemperatureC) ||
             config_.staleTimeout.count() <= 0 ||
             roi.x < 0 || roi.x >= kWidth || roi.y < 0 || roi.y >= kHeight ||
             roi.width <= 0 || roi.width > kWidth - roi.x ||
@@ -313,9 +329,10 @@ private:
                 continue;
             }
             ++result.validPixelCount;
-            // Foreground means current Celsius minus background meets the threshold.
-            foreground[i] = static_cast<double>(temperatureC[i]) - backgroundC_[i]
-                            >= config_.deltaThresholdC;
+            // A foreground pixel must pass both temperature thresholds.
+            const float currentC = temperatureC[i];
+            foreground[i] = currentC >= config_.minForegroundTemperatureC &&
+                            static_cast<double>(currentC) - backgroundC_[i] >= config_.deltaThresholdC;
         }
         findComponents(foreground, temperatureC, result.blobs);
         if (result.validPixelCount == 0)
@@ -332,6 +349,131 @@ private:
         }
     }
 
+    struct BlobSplit
+    {
+        bool acrossColumns = true;
+        int valley = -1;
+        double depthC = 0.0;
+    };
+
+    static int axisPosition(std::size_t pixel, bool acrossColumns)
+    {
+        return static_cast<int>(acrossColumns ? pixel % kWidth : pixel / kWidth);
+    }
+
+    // Find two warm lobes separated by a cooler row or column within this region.
+    void findSplitOnAxis(const std::size_t pixels[], std::size_t size, const float *temperatureC,
+                         bool acrossColumns, BlobSplit &best) const
+    {
+        const int minPeakSeparation = 4;
+        const double minValleyDepthC = 2.0;
+        const int length = acrossColumns ? kWidth : kHeight;
+        std::size_t pixelCount[kWidth] = {};
+        double meanRise[kWidth] = {};
+        for (std::size_t i = 0; i < size; ++i)
+        {
+            const std::size_t pixel = pixels[i];
+            const int position = axisPosition(pixel, acrossColumns);
+            ++pixelCount[position];
+            meanRise[position] += static_cast<double>(temperatureC[pixel]) - backgroundC_[pixel];
+        }
+        for (int i = 0; i < length; ++i)
+        {
+            if (pixelCount[i] != 0) { meanRise[i] /= pixelCount[i]; }
+        }
+
+        std::size_t beforeValley = 0;
+        for (int valley = 1; valley + 1 < length; ++valley)
+        {
+            beforeValley += pixelCount[valley - 1];
+            const std::size_t afterValley = size - beforeValley - pixelCount[valley];
+            if (pixelCount[valley] == 0 || beforeValley < config_.minBlobArea ||
+                afterValley < config_.minBlobArea)
+                continue;
+
+            int left = -1;
+            int right = -1;
+            for (int i = 0; i < valley; ++i)
+            {
+                if (pixelCount[i] >= 2 && (left == -1 || meanRise[i] > meanRise[left])) { left = i; }
+            }
+            for (int i = length - 1; i > valley; --i)
+            {
+                if (pixelCount[i] >= 2 && (right == -1 || meanRise[i] > meanRise[right])) { right = i; }
+            }
+            if (left == -1 || right == -1 || right - left < minPeakSeparation) { continue; }
+            const double depth = std::min(meanRise[left], meanRise[right]) - meanRise[valley];
+            if (depth >= minValleyDepthC && depth > best.depthC)
+            {
+                best = {acrossColumns, valley, depth};
+            }
+        }
+    }
+
+    // REQUIRES: pixels has at least size entries, and size is positive.
+    void appendBlob(const std::size_t pixels[], std::size_t size, const float *temperatureC,
+                    std::vector<Blob> &blobs) const
+    {
+        Blob blob;
+        const int firstX = static_cast<int>(pixels[0] % kWidth);
+        const int firstY = static_cast<int>(pixels[0] / kWidth);
+        blob.boundingBox = {firstX, firstY, firstX, firstY};
+        blob.maxTemperatureC = temperatureC[pixels[0]];
+        double sumX = 0.0;
+        double sumY = 0.0;
+        double sumTemperature = 0.0;
+        for (std::size_t i = 0; i < size; ++i)
+        {
+            const std::size_t index = pixels[i];
+            const int x = static_cast<int>(index % kWidth);
+            const int y = static_cast<int>(index / kWidth);
+            sumX += x;
+            sumY += y;
+            sumTemperature += temperatureC[index];
+            blob.maxTemperatureC = std::max(blob.maxTemperatureC, temperatureC[index]);
+            blob.boundingBox.minX = std::min(blob.boundingBox.minX, x);
+            blob.boundingBox.minY = std::min(blob.boundingBox.minY, y);
+            blob.boundingBox.maxX = std::max(blob.boundingBox.maxX, x);
+            blob.boundingBox.maxY = std::max(blob.boundingBox.maxY, y);
+        }
+        blob.label = blobs.size() + 1;
+        blob.areaPixels = size;
+        blob.centroidX = sumX / size;
+        blob.centroidY = sumY / size;
+        blob.meanTemperatureC = sumTemperature / size;
+        blobs.push_back(blob);
+    }
+
+    void appendRegion(std::size_t pixels[], std::size_t size, const float *temperatureC,
+                      std::vector<Blob> &blobs) const
+    {
+        if (size < config_.minBlobArea) { return; }
+        BlobSplit split;
+        if (config_.splitJoinedBlobs && size / 2 >= config_.minBlobArea)
+        {
+            findSplitOnAxis(pixels, size, temperatureC, true, split);
+            findSplitOnAxis(pixels, size, temperatureC, false, split);
+        }
+        if (split.valley == -1)
+        {
+            appendBlob(pixels, size, temperatureC, blobs);
+            return;
+        }
+
+        // Reuse the BFS queue to group the two sides without another pixel buffer.
+        std::size_t boundary = 0;
+        for (std::size_t i = 0; i < size; ++i)
+        {
+            if (axisPosition(pixels[i], split.acrossColumns) <= split.valley)
+            {
+                std::swap(pixels[boundary], pixels[i]);
+                ++boundary;
+            }
+        }
+        appendBlob(pixels, boundary, temperatureC, blobs);
+        appendBlob(pixels + boundary, size - boundary, temperatureC, blobs);
+    }
+
     void findComponents(std::array<bool, kPixelCount> &foreground,
                         const float *temperatureC, std::vector<Blob> &blobs) const
     {
@@ -344,14 +486,6 @@ private:
             std::size_t tail = 0;
             queue[tail++] = seed;
             foreground[seed] = false;
-            Blob blob;
-            const int seedX = static_cast<int>(seed % kWidth);
-            const int seedY = static_cast<int>(seed / kWidth);
-            blob.boundingBox = {seedX, seedY, seedX, seedY};
-            blob.maxTemperatureC = -std::numeric_limits<float>::infinity();
-            double sumX = 0.0;
-            double sumY = 0.0;
-            double sumTemperature = 0.0;
 
             // Breadth-first search groups all eight touching neighbors.
             while (head < tail)
@@ -359,15 +493,6 @@ private:
                 const std::size_t index = queue[head++];
                 const int x = static_cast<int>(index % kWidth);
                 const int y = static_cast<int>(index / kWidth);
-                ++blob.areaPixels;
-                sumX += x;
-                sumY += y;
-                sumTemperature += temperatureC[index];
-                blob.maxTemperatureC = std::max(blob.maxTemperatureC, temperatureC[index]);
-                blob.boundingBox.minX = std::min(blob.boundingBox.minX, x);
-                blob.boundingBox.minY = std::min(blob.boundingBox.minY, y);
-                blob.boundingBox.maxX = std::max(blob.boundingBox.maxX, x);
-                blob.boundingBox.maxY = std::max(blob.boundingBox.maxY, y);
 
                 for (int dy = -1; dy <= 1; ++dy)
                 {
@@ -389,14 +514,7 @@ private:
                 }
             }
 
-            // Drop small connected regions before assigning a frame-local label.
-            if (blob.areaPixels < config_.minBlobArea)
-                continue;
-            blob.label = blobs.size() + 1;
-            blob.centroidX = sumX / blob.areaPixels;
-            blob.centroidY = sumY / blob.areaPixels;
-            blob.meanTemperatureC = sumTemperature / blob.areaPixels;
-            blobs.push_back(blob);
+            appendRegion(queue.data(), tail, temperatureC, blobs);
         }
     }
 

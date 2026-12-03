@@ -4,6 +4,10 @@
 #include "MLX90640_API.h"
 #include "MLX90640_I2C_Driver.h"
 #include "Thermal_Config.h"
+#if THERMAL_BLOB_COUNT_MODE
+#include "blobDetector.hpp"
+static thermal::BlobDetector blobDetector(thermal::doorwayBlobSettings(), thermal::Clock::time_point{});
+#endif
 
 const float EMISSIVITY = 0.95f;
 const float AMBIENT_SHIFT_C = 8.0f;
@@ -22,24 +26,31 @@ static_assert(sizeof(tempValues) == 3072, "Protocol requires 768 32-bit floats")
 static bool sensorReady = false;
 static const char *sensorFailureMessage = nullptr;
 static int sensorFailureStatus = 0;
+#if THERMAL_DIAGNOSTIC_MODE
 static uint32_t completedFrames = 0;
+#endif
 
 void reportError(const char *message, int status)
 {
-#if THERMAL_DIAGNOSTIC_MODE
+#if THERMAL_DIAGNOSTIC_MODE || THERMAL_BLOB_COUNT_MODE
   static unsigned long lastReport = 0;
   static bool reported = false;
   const unsigned long now = millis();
   if (!reported || now - lastReport >= 2000UL)
   {
+#if THERMAL_DIAGNOSTIC_MODE
     Serial.print("[error] ");
     Serial.print(message);
     Serial.print(": ");
     Serial.println(status);
+#else
+    Serial.println("BLOBS: --");
+#endif
     lastReport = now;
     reported = true;
   }
-#else
+#endif
+#if !THERMAL_DIAGNOSTIC_MODE
   (void)message;
   (void)status;
 #endif
@@ -247,9 +258,22 @@ bool readTemperatureFrame()
 
 void sendTemperatureFrame()
 {
-  ++completedFrames;
 #if THERMAL_DIAGNOSTIC_MODE
+  ++completedFrames;
   reportTemperatureFrame();
+#elif THERMAL_BLOB_COUNT_MODE
+  const thermal::Clock::time_point now{std::chrono::milliseconds(millis())};
+  const thermal::FrameResult &result = blobDetector.processFrame(tempValues, now);
+  std::size_t count = 0;
+  Serial.print("BLOBS: ");
+  if (result.getBlobCount(count))
+  {
+    Serial.println(static_cast<unsigned int>(count));
+  }
+  else
+  {
+    Serial.println("--");
+  }
 #else
   const uint8_t header[] = {0xAA, 0xBB};
   Serial.write(header, sizeof(header));

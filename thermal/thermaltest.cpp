@@ -16,7 +16,7 @@
 #include <SDL.h>
 
 #include "packetReader.hpp"
-#include "blobDetector.hpp"
+#include "MLX90640_Thermal_Camera/blobDetector.hpp"
 
 // Desktop flow: serial bytes -> temperature packets -> blobs -> SDL display.
 const int SCREEN_WIDTH = 1280;

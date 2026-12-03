@@ -15,5 +15,7 @@ __MACOSX/
 
 # Code reference files
 /eecs280/
-
+/old_version/
 /build/
+/misc/
+/lidar/legacy/
