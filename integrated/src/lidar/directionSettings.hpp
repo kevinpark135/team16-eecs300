@@ -10,6 +10,8 @@ const int CALIBRATION_FRAMES = 15;
 const int OBJECT_DELTA_MM = 150;
 const int MAX_OBJECT_DISTANCE_MM = 1200;
 const int MIN_OBJECT_CELLS = 3;
+const int SMALL_OBJECT_CELLS = 2;
+const int SMALL_OBJECT_MIN_DISTANCE_MM = 600;
 const int LOST_RESET_FRAMES = 5;
 enum Direction { NONE, LEFT, RIGHT };
 }

@@ -1,12 +1,14 @@
 #include <Arduino.h>
 #include <esp_system.h>
-#include "../lidar/lidarCommon.hpp"
-#include "../lidar/combinedField.hpp"
+#include "src/lidar/lidarCommon.hpp"
+#include "src/lidar/combinedField.hpp"
 #include "systemConfig.hpp"
-#include "../thermal/MLX90640_Thermal_Camera/thermalCamera.hpp"
-#include "../thermal/MLX90640_Thermal_Camera/blobDetector.hpp"
-#include "../thermal/MLX90640_Thermal_Camera/MLX90640_I2C_Driver.h"
+#include "src/thermal/thermalCamera.hpp"
+#include "src/thermal/blobDetector.hpp"
+#include "src/thermal/MLX90640_I2C_Driver.h"
 #include "WirelessCommunication.h"
+
+using namespace std;
 
 SparkFun_VL53L5CX sensor;
 VL53L5CX_ResultsData lidarData;
@@ -18,18 +20,18 @@ passage::PassageCounter people(counterConfig);
 bool showFov = false;
 bool ready = false;
 int lastThermalError = 0;
-std::uint32_t lastThermalPoll = 0;
-std::uint32_t lastStatusLog = 0;
-std::uint32_t lastThermalFrame = 0;
+uint32_t lastThermalPoll = 0;
+uint32_t lastStatusLog = 0;
+uint32_t lastThermalFrame = 0;
 unsigned long lidarFrames = 0;
 unsigned long lidarErrors = 0;
 int setupError = 0;
-std::uint32_t bootId = 0, telemetrySequence = 0, lastTelemetry = 0;
+uint32_t bootId = 0, telemetrySequence = 0, lastTelemetry = 0;
 bool rebootRequested = false;
-std::uint32_t rebootAt = 0;
+uint32_t rebootAt = 0;
 telemetry::CommandGuard commandGuard;
 
-telemetry::Status currentStatus(std::uint32_t now)
+telemetry::Status currentStatus(uint32_t now)
 {
   telemetry::Status status;
   status.boot = bootId;
@@ -50,7 +52,7 @@ telemetry::Status currentStatus(std::uint32_t now)
   status.lidarErrors = lidarErrors;
   status.thermalError = lastThermalError;
   status.thermalStatus = static_cast<unsigned int>(detector.latestResult().status);
-  if (ready && now - lastThermalFrame >= static_cast<std::uint32_t>(detector.config().staleTimeout.count()))
+  if (ready && now - lastThermalFrame >= static_cast<uint32_t>(detector.config().staleTimeout.count()))
   {
     status.thermalStatus = static_cast<unsigned int>(thermal::DetectionStatus::Stale);
   }
@@ -60,7 +62,7 @@ telemetry::Status currentStatus(std::uint32_t now)
   return status;
 }
 
-void publishStatus(std::uint32_t now, bool force = false)
+void publishStatus(uint32_t now, bool force = false)
 {
   if (!force && now - lastTelemetry < settings::STATUS_LOG_MS) { return; }
   lastTelemetry = now;
@@ -105,13 +107,13 @@ void readLidar()
     distances[zone] = lidarData.distance_mm[zone];
     valid[zone] = lidar::validReading(lidarData, zone);
   }
-  const std::uint32_t now = millis();
+  const uint32_t now = millis();
   ++lidarFrames;
   const lidar::FrameEvents events = field.submitSingle(distances, valid, now);
   people.lidarFrame(events, field.counter.isCalibrated() && !field.counter.overflow(), now);
 }
 
-void readThermal(std::uint32_t now)
+void readThermal(uint32_t now)
 {
   if (now - lastThermalPoll < settings::THERMAL_POLL_MS) { return; }
   lastThermalPoll = now;
@@ -126,14 +128,14 @@ void readThermal(std::uint32_t now)
   }
   lastThermalError = 0;
   lastThermalFrame = now;
-  const thermal::Clock::time_point timestamp{std::chrono::milliseconds(now)};
+  const thermal::Clock::time_point timestamp{chrono::milliseconds(now)};
   const thermal::FrameResult &result = detector.processFrame(camera.temperatures(), timestamp);
-  std::size_t count = 0;
+  size_t count = 0;
   const bool valid = result.getBlobCount(count) && !result.dataDegraded;
   people.thermalFrame(valid ? static_cast<int>(count) : -1, valid, now);
 }
 
-void reportStatus(std::uint32_t now)
+void reportStatus(uint32_t now)
 {
   if (now - lastStatusLog < settings::STATUS_LOG_MS) { return; }
   lastStatusLog = now;
@@ -198,7 +200,7 @@ void setup()
     return;
   }
   Wire.setTimeOut(50);
-  MLX90640_SetReadChunkBytes(128);
+  MLX90640_SetReadChunkBytes(32);
   pinMode(lidar::LPN_PIN_1, OUTPUT);
   digitalWrite(lidar::LPN_PIN_1, LOW);
   delay(200);
@@ -215,7 +217,13 @@ void setup()
   }
   // The library creates its I2C object in begin(); set packet size only after success.
   sensor.setWireMaxPacketSize(128);
-  const int status = camera.begin();
+  int status = 0;
+  for (int attempt = 1; attempt <= 3; ++attempt)
+  {
+    status = camera.begin();
+    if (status == 0) { break; }
+    Serial.printf("[setup] Thermal initialization attempt %d/3 failed: %d\n", attempt, status);
+  }
   if (status != 0)
   {
     Serial.printf("Thermal setup failed: %d\n", status);
@@ -229,7 +237,7 @@ void setup()
   publishStatus(millis(), true);
   Serial.println("Keep all views empty during background calibration.");
   Serial.println("IN=A to B (down), OUT=B to A (up). r=count reset, R=hard reset, g=toggle grid.");
-  Serial.println("Thermal verifies completed LiDAR passages; conflicts wait, then reject.");
+  Serial.println("Thermal verifies passages first. Weak blob evidence allows a full LiDAR path after 2s.");
 }
 
 void loop()

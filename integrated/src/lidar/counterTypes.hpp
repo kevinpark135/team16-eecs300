@@ -22,6 +22,21 @@ struct EndpointConfirmation {
 struct PassageState {
   PassageZone anchorZone = UNKNOWN_ZONE;
   EndpointConfirmation endpoint;
+  PassageZone observedDeparture = UNKNOWN_ZONE;
+  bool sawMiddle = false;
+
+  void breakObservedPath() { observedDeparture = UNKNOWN_ZONE; sawMiddle = false; }
+
+  // Only uninterrupted, actual observations can support a LiDAR-only crossing.
+  bool observePath(PassageZone zone, int requiredFrames) {
+    if (zone == UNKNOWN_ZONE) { sawMiddle = true; return false; } // Observed middle rows.
+    if (zone == observedDeparture) { sawMiddle = false; }
+    if (endpoint.frames < requiredFrames || anchorZone != zone) { return false; }
+    const bool crossed = observedDeparture != UNKNOWN_ZONE && observedDeparture != zone && sawMiddle;
+    observedDeparture = zone;
+    sawMiddle = false;
+    return crossed;
+  }
 
   direction_counter::Direction observe(PassageZone zone, int requiredFrames, bool crossingAllowed) {
     if (!endpoint.observe(zone, requiredFrames) || zone == anchorZone) {
@@ -41,6 +56,7 @@ struct PassageState {
       anchorZone = UNKNOWN_ZONE;
     }
     endpoint.reset();
+    breakObservedPath();
   }
 };
 
@@ -70,6 +86,9 @@ struct CrossingEvent {
   std::uint32_t sequence = 0;
   std::uint32_t trackId = 0;
   direction_counter::Direction direction = direction_counter::NONE;
+  bool observedFullPath = false;
+  bool requiresThermal = false;
+  std::uint32_t departureAt = 0;
 };
 
 struct FrameEvents {
@@ -87,6 +106,8 @@ struct ObjectTrack {
   std::uint32_t lastSeenAt = 0;
   float velocityX = 0.0f, velocityY = 0.0f; // Cells per millisecond; association only.
   PassageState passage;
+  bool requiresThermal = false;
+  std::uint32_t departureAt = 0;
 
   bool observed() const { return active && missedFrames == 0; }
 };

@@ -51,12 +51,12 @@ class MultiObjectCounter {
       learnBackground(distances, valid);
       return events;
     }
-    findRegions(distances, valid);
     for (int i = 0; i < MAX_OBJECTS; ++i) {
       if (tracks[i].active && now - tracks[i].lastSeenAt > config.frameTimeoutMs) {
         tracks[i] = ObjectTrack{};
       }
     }
+    findRegions(distances, valid);
     if (config.mergeEnabled) { mergeRegions(); }
     selectDetections();
     // Extra regions cannot be resolved reliably by a two-object tracker.
@@ -68,6 +68,9 @@ class MultiObjectCounter {
 
     int assignment[MAX_OBJECTS] = {-1, -1};
     associate(now, assignment);
+    // A single region that could belong to either track cannot prove identity.
+    const bool ambiguousRegion = detectionCount() == 1 && tracks[0].active && tracks[1].active &&
+        matchCost(tracks[0], detection(0), now) >= 0 && matchCost(tracks[1], detection(0), now) >= 0;
     bool used[MAX_OBJECTS] = {};
     for (int i = 0; i < MAX_OBJECTS; ++i) {
       if (!tracks[i].active) { continue; }
@@ -75,7 +78,7 @@ class MultiObjectCounter {
         miss(tracks[i]);
       } else {
         used[assignment[i]] = true;
-        observe(tracks[i], detection(assignment[i]), now, events);
+        observe(tracks[i], detection(assignment[i]), now, events, ambiguousRegion);
       }
     }
     for (int d = 0; d < detectionCount(); ++d) {
@@ -114,6 +117,8 @@ class MultiObjectCounter {
       foreground[i] = cellIsForeground(i, distances[i], valid[i]);
     }
     int queue[CELL_COUNT];
+    Detection smallRegion;
+    int smallRegions = 0;
     // Consuming the mask marks cells as visited; each cell is queued only once.
     for (int start = 0; start < CELL_COUNT; ++start) {
       if (!foreground[start]) { continue; }
@@ -150,11 +155,24 @@ class MultiObjectCounter {
           }
         }
       }
-      if (region.cells < direction_counter::MIN_OBJECT_CELLS) { continue; }
+      const bool eligibleSmallRegion = region.cells == direction_counter::SMALL_OBJECT_CELLS &&
+          backgroundKnown(queue[0]) && backgroundKnown(queue[1]) &&
+          distances[queue[0]] > direction_counter::SMALL_OBJECT_MIN_DISTANCE_MM &&
+          distances[queue[1]] > direction_counter::SMALL_OBJECT_MIN_DISTANCE_MM;
+      if (region.cells < direction_counter::MIN_OBJECT_CELLS && !eligibleSmallRegion) { continue; }
       region.x = static_cast<float>(sumX / totalWeight);
       region.y = static_cast<float>(sumY / totalWeight);
       region.distanceMm = static_cast<float>(sumDistance / region.cells);
-      rawRegions[regions++] = region;
+      if (eligibleSmallRegion) {
+        smallRegion = region;
+        ++smallRegions;
+      } else {
+        rawRegions[regions++] = region;
+      }
+    }
+    // A small region may continue one track in an otherwise clear doorway.
+    if (regions == 0 && smallRegions == 1 && !(tracks[0].active && tracks[1].active)) {
+      rawRegions[regions++] = smallRegion;
     }
   }
 
@@ -175,6 +193,7 @@ class MultiObjectCounter {
     // Preserve the older identity and its crossing state, not a new third ID.
     if (tracks[b].id < tracks[a].id) { const int temp = a; a = b; b = temp; }
     tracks[a].passage.mergeDeparture(tracks[b].passage);
+    tracks[a].requiresThermal = tracks[a].requiresThermal || tracks[b].requiresThermal;
     tracks[b] = ObjectTrack{};
   }
 
@@ -494,10 +513,12 @@ class MultiObjectCounter {
   void miss(ObjectTrack &track) {
     if (!track.active) { return; }
     track.passage.endpoint.reset();
+    track.passage.breakObservedPath();
     if (++track.missedFrames >= direction_counter::LOST_RESET_FRAMES) { track = ObjectTrack{}; }
   }
 
-  void observe(ObjectTrack &track, const Detection &d, std::uint32_t now, FrameEvents &events) {
+  void observe(ObjectTrack &track, const Detection &d, std::uint32_t now, FrameEvents &events,
+               bool ambiguousRegion = false) {
     if (track.active && track.missedFrames == 0 && now != track.lastSeenAt) {
       const float elapsed = static_cast<float>(now - track.lastSeenAt);
       track.velocityX = (d.x - track.detection.x) / elapsed;
@@ -507,6 +528,8 @@ class MultiObjectCounter {
     track.lastSeenAt = now;
     track.missedFrames = 0;
     track.active = true;
+    const bool clearObservation = !d.mergePending() && !ambiguousRegion;
+    if (!clearObservation) { track.passage.breakObservedPath(); }
     if (!d.endpointTrusted()) {
       track.passage.endpoint.reset();
       return;
@@ -515,15 +538,29 @@ class MultiObjectCounter {
     if (track.passage.anchorZone == UNKNOWN_ZONE) {
       track.passage.anchorZone = d.departureZone;
     }
+    const PassageZone zone = observedZone(d, config);
     const direction_counter::Direction direction = track.passage.observe(
-        observedZone(d, config), config.zoneConfirmFrames, !d.mergePending());
-    if (direction == direction_counter::NONE) { return; }
-    if (direction == direction_counter::RIGHT) { ++inCount; ++events.in; }
-    else { ++outCount; ++events.out; }
-    CrossingEvent &crossing = events.crossings[events.crossingCount++];
-    crossing.sequence = nextCrossingSequence++;
-    crossing.trackId = track.id;
-    crossing.direction = direction;
+        zone, config.zoneConfirmFrames, !d.mergePending());
+    const bool observedFullPath = clearObservation && track.passage.observePath(zone, config.zoneConfirmFrames);
+    const bool smallObservation = d.cells == direction_counter::SMALL_OBJECT_CELLS;
+    if (smallObservation) { track.requiresThermal = true; }
+    if (direction != direction_counter::NONE && (!track.requiresThermal || observedFullPath)) {
+      if (direction == direction_counter::RIGHT) { ++inCount; ++events.in; }
+      else { ++outCount; ++events.out; }
+      CrossingEvent &crossing = events.crossings[events.crossingCount++];
+      crossing.sequence = nextCrossingSequence++;
+      crossing.trackId = track.id;
+      crossing.direction = direction;
+      crossing.observedFullPath = observedFullPath;
+      crossing.requiresThermal = track.requiresThermal;
+      crossing.departureAt = track.departureAt;
+    }
+    // A confirmed endpoint starts the next passage, including a genuine return.
+    if (clearObservation && zone != UNKNOWN_ZONE && zone == track.passage.anchorZone &&
+        track.passage.endpoint.frames >= config.zoneConfirmFrames) {
+      track.requiresThermal = smallObservation;
+      track.departureAt = now;
+    }
   }
 
   void clearTracks() {

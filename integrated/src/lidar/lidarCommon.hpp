@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Wire.h>
-#include <SparkFun_VL53L5CX_Library.h>
 #include "directionSettings.hpp"
+#include "sparkfun/SparkFun_VL53L5CX_Library.h"
 
 namespace lidar {
 const int GRID_SIZE = 8;

@@ -5,10 +5,12 @@
 #include <freertos/queue.h>
 #include <freertos/task.h>
 
+using namespace std;
+
 namespace {
 QueueHandle_t statusQueue = nullptr;
 QueueHandle_t commandQueue = nullptr;
-std::uint32_t sensorBoot = 0;
+uint32_t sensorBoot = 0;
 
 void networkTask(void *) {
   WiFi.mode(WIFI_STA);
@@ -16,11 +18,11 @@ void networkTask(void *) {
   WiFi.begin(wireless_config::SSID, wireless_config::PASSWORD);
   WiFiClient client;
   telemetry::LineBuffer input;
-  std::uint32_t lastConnect = millis() - 1000;
-  std::uint32_t lastSend = millis() - wireless_config::SEND_MS;
-  std::uint32_t lastWifiRetry = millis();
+  uint32_t lastConnect = millis() - 1000;
+  uint32_t lastSend = millis() - wireless_config::SEND_MS;
+  uint32_t lastWifiRetry = millis();
   for (;;) {
-    const std::uint32_t now = millis();
+    const uint32_t now = millis();
     if (WiFi.status() != WL_CONNECTED) {
       client.stop();
       input.reset();
@@ -61,7 +63,7 @@ void networkTask(void *) {
 }
 }
 
-bool init_wifi_task(std::uint32_t boot) {
+bool init_wifi_task(uint32_t boot) {
   sensorBoot = boot;
   statusQueue = xQueueCreate(1, sizeof(telemetry::Status));
   commandQueue = xQueueCreate(4, sizeof(telemetry::Command));

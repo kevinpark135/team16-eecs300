@@ -3,6 +3,8 @@
 #include <esp_system.h>
 #include "../integrated/sharedVariable.h"
 
+using namespace std;
+
 // Only the server loop owns this state; receiving a duplicate never adds counts.
 class ServerState {
  public:
@@ -10,11 +12,11 @@ class ServerState {
   telemetry::Command command;
   bool seen = false, pending = false;
   bool awaitingReboot = false;
-  std::uint32_t receivedAt = 0, commandAt = 0;
+  uint32_t receivedAt = 0, commandAt = 0;
 
-  bool accept(const telemetry::Status &status, std::uint32_t now) {
+  bool accept(const telemetry::Status &status, uint32_t now) {
     if (seen && status.boot == latest.boot &&
-        static_cast<std::int32_t>(status.sequence - latest.sequence) <= 0) { return false; }
+        static_cast<int32_t>(status.sequence - latest.sequence) <= 0) { return false; }
     // A reboot completes R, but must never replay an old r against the new boot.
     if (seen && status.boot != latest.boot) { pending = false; awaitingReboot = false; }
     latest = status;
@@ -28,12 +30,12 @@ class ServerState {
     return true;
   }
 
-  bool online(std::uint32_t now) const {
+  bool online(uint32_t now) const {
     return seen && now - receivedAt <= wireless_config::STALE_MS;
   }
-  bool countsAvailable(std::uint32_t now) const { return online(now) && !awaitingReboot; }
+  bool countsAvailable(uint32_t now) const { return online(now) && !awaitingReboot; }
 
-  bool request(char action, std::uint32_t server, std::uint32_t id, std::uint32_t now) {
+  bool request(char action, uint32_t server, uint32_t id, uint32_t now) {
     if (!telemetry::validAction(action) || !online(now) || pending || awaitingReboot) { return false; }
     command = {server, id, latest.boot, action, latest.uptimeMs + wireless_config::COMMAND_TIMEOUT_MS};
     commandAt = now;
@@ -41,7 +43,7 @@ class ServerState {
     return true;
   }
 
-  void expire(std::uint32_t now) {
+  void expire(uint32_t now) {
     if (now - commandAt >= wireless_config::COMMAND_TIMEOUT_MS) {
       pending = false;
       awaitingReboot = false;
@@ -54,8 +56,8 @@ WiFiClient sensorClient;
 telemetry::LineBuffer input;
 ServerState state;
 bool debugMode = false;
-std::uint32_t serverBoot = 0, nextCommandId = 0;
-std::uint32_t connectedAt = 0, lastDisplay = 0, lastCommandSend = 0;
+uint32_t serverBoot = 0, nextCommandId = 0;
+uint32_t connectedAt = 0, lastDisplay = 0, lastCommandSend = 0;
 
 void readCommands()
 {
@@ -92,7 +94,7 @@ void receiveStatus()
     if (telemetry::parseStatus(input.line(), status)) { state.accept(status, millis()); }
   }
   // A silent or malformed connection must not prevent a later reconnect.
-  const std::uint32_t now = millis();
+  const uint32_t now = millis();
   if (sensorClient.connected() && now - connectedAt > wireless_config::STALE_MS && !state.online(now))
   {
     sensorClient.stop();
@@ -102,7 +104,7 @@ void receiveStatus()
 
 void sendCommand()
 {
-  const std::uint32_t now = millis();
+  const uint32_t now = millis();
   state.expire(now);
   if (!state.pending || !sensorClient.connected() || now - lastCommandSend < wireless_config::SEND_MS) { return; }
   char line[96];
@@ -113,7 +115,7 @@ void sendCommand()
 
 void reportStatus()
 {
-  const std::uint32_t now = millis();
+  const uint32_t now = millis();
   if (now - lastDisplay < wireless_config::SEND_MS) { return; }
   lastDisplay = now;
   char text[telemetry::LINE_CAPACITY];

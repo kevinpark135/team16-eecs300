@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../lidar/directionCounter.hpp"
+#include "src/lidar/directionCounter.hpp"
 #include <cstdint>
 
 namespace passage {
@@ -68,7 +68,21 @@ class PassageCounter {
       if (hasSequence && static_cast<std::int32_t>(event.sequence - lastSequence) <= 0) { continue; }
       hasSequence = true;
       lastSequence = event.sequence;
-      append(event, now);
+      if (!event.requiresThermal) {
+        append(event, now);
+        continue;
+      }
+      // Evidence recorded before this track departed cannot approve a two-cell path.
+      const bool confirmed = thermalFresh(now) && candidateCount <= 1 && positiveSeen[0] &&
+          now - positiveAt[0] <= config.thermalFreshMs &&
+          static_cast<std::int32_t>(positiveAt[0] - event.departureAt) >= 0;
+      if (!event.observedFullPath || !confirmed) {
+        ++rejectedCount;
+      } else if (event.direction == direction_counter::RIGHT) {
+        ++entryCount;
+      } else {
+        ++exitCount;
+      }
     }
   }
 
@@ -77,7 +91,12 @@ class PassageCounter {
     for (auto &group : groups) {
       if (!group.active || now - group.startedAt < config.groupMs) { continue; }
       if (now - group.startedAt >= config.windowMs) {
-        ++rejectedCount;
+        if (!group.conflicting && lidarFresh(now) && thermalFresh(now) &&
+            candidateCount <= lidar::MAX_OBJECTS) {
+          entryCount += group.fullPathIn;
+          exitCount += group.fullPathOut;
+          if (group.fullPathIn != group.in || group.fullPathOut != group.out) { ++rejectedCount; }
+        } else { ++rejectedCount; }
         group = Group{};
         continue;
       }
@@ -100,6 +119,8 @@ class PassageCounter {
     int objectCount = 0;
     int in = 0;
     int out = 0;
+    int fullPathIn = 0;
+    int fullPathOut = 0;
   };
 
   bool thermalFresh(std::uint32_t now) const {
@@ -143,8 +164,13 @@ class PassageCounter {
       if (target->objectCount == lidar::MAX_OBJECTS) { target->conflicting = true; return; }
       target->ids[target->objectCount++] = event.trackId;
     }
-    if (event.direction == direction_counter::RIGHT) { ++target->in; }
-    if (event.direction == direction_counter::LEFT) { ++target->out; }
+    if (event.direction == direction_counter::RIGHT) {
+      ++target->in;
+      if (event.observedFullPath) { ++target->fullPathIn; }
+    } else if (event.direction == direction_counter::LEFT) {
+      ++target->out;
+      if (event.observedFullPath) { ++target->fullPathOut; }
+    }
   }
 
   CounterConfig config;
