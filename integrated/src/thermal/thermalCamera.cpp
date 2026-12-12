@@ -1,5 +1,4 @@
 #include "thermalCamera.hpp"
-#include "MLX90640_I2C_Driver.h"
 #include <Arduino.h>
 #include <Wire.h>
 #include <cmath>
@@ -7,20 +6,20 @@
 using namespace std;
 
 namespace {
-const uint8_t SENSOR_ADDRESS = 0x33;
-const uint8_t REFRESH_RATE = 0x04;
-const float EMISSIVITY = 0.95f;
-const float AMBIENT_SHIFT_C = 8.0f;
-const uint32_t SUBPAGE_TIMEOUT_MS = 1000;
+const uint8_t sensor_address = 0x33;
+const uint8_t refresh_rate = 0x04;
+const float emissivity = 0.95f;
+const float ambient_shift_c = 8.0f;
+const uint32_t subpage_timeout_ms = 1000;
 }
 
 int ThermalCamera::begin() {
   // The shared bus has already been configured by the integrated sketch.
   delay(100);
   uint16_t eeprom[832];
-  int status = MLX90640_DumpEE(SENSOR_ADDRESS, eeprom);
+  int status = MLX90640_DumpEE(sensor_address, eeprom);
   if (status != 0) {
-    Wire.beginTransmission(SENSOR_ADDRESS);
+    Wire.beginTransmission(sensor_address);
     const unsigned int probe = Wire.endTransmission();
     Serial.printf("[thermal] EEPROM read failed: %d, address 0x33 probe: %u (0=ACK)\n", status, probe);
     return status;
@@ -30,49 +29,43 @@ int ThermalCamera::begin() {
     Serial.printf("[thermal] EEPROM parameter extraction failed: %d\n", status);
     return status;
   }
-  status = MLX90640_SetRefreshRate(SENSOR_ADDRESS, REFRESH_RATE);
+  status = MLX90640_SetRefreshRate(sensor_address, refresh_rate);
   if (status != 0) {
     Serial.printf("[thermal] Refresh rate setup failed: %d\n", status);
     return status;
   }
-  const int actualRate = MLX90640_GetRefreshRate(SENSOR_ADDRESS);
-  if (actualRate < 0) {
-    Serial.printf("[thermal] Refresh rate readback failed: %d\n", actualRate);
-    return actualRate;
+  const int actual_rate = MLX90640_GetRefreshRate(sensor_address);
+  if (actual_rate < 0) {
+    Serial.printf("[thermal] Refresh rate readback failed: %d\n", actual_rate);
+    return actual_rate;
   }
-  if (actualRate != REFRESH_RATE) { return -2; }
+  if (actual_rate != refresh_rate) { return -2; }
   return 0;
 }
 
 int ThermalCamera::poll(uint32_t now) {
-  if (collecting && now - startedAt >= SUBPAGE_TIMEOUT_MS) {
-    collecting = false;
-    received[0] = false;
-    received[1] = false;
+  if (first_page >= 0 && now - started_at >= subpage_timeout_ms) {
+    first_page = -1;
     return -10;
   }
+
   uint16_t frame[834];
-  const int subpage = MLX90640_TryGetFrameData(SENSOR_ADDRESS, frame);
-  if (subpage == 2) { return 0; }
-  if (subpage < 0) {
-    collecting = false;
-    received[0] = false;
-    received[1] = false;
-    return subpage;
+  const int page = MLX90640_TryGetFrameData(sensor_address, frame);
+  if (page == 2) { return 0; }
+  if (page < 0) {
+    first_page = -1;
+    return page;
   }
-  if (!collecting) {
-    collecting = true;
-    startedAt = now;
-    received[0] = false;
-    received[1] = false;
-    // Missing or uncomputed pixels stay invalid, never become artificial cold data.
-    for (int i = 0; i < 768; ++i) { temperatureC[i] = NAN; }
+
+  // Each subpage supplies half the pixels. Repeated pages update only that half.
+  if (first_page < 0) {
+    first_page = page;
+    started_at = now;
+    for (float &value : temp) { value = NAN; }
   }
   const float ambient = MLX90640_GetTa(frame, &calibration);
-  MLX90640_CalculateTo(frame, &calibration, EMISSIVITY,
-                       ambient - AMBIENT_SHIFT_C, temperatureC);
-  received[subpage] = true;
-  if (!received[0] || !received[1]) { return 0; }
-  collecting = false;
+  MLX90640_CalculateTo(frame, &calibration, emissivity, ambient - ambient_shift_c, temp);
+  if (page == first_page) { return 0; }
+  first_page = -1;
   return 1;
 }

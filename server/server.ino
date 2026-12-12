@@ -1,162 +1,158 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_system.h>
-#include "../integrated/sharedVariable.h"
+#include "../integrated/src/wireless/WirelessCommunication.h"
 
 using namespace std;
 
-// Only the server loop owns this state; receiving a duplicate never adds counts.
 class ServerState {
  public:
-  telemetry::Status latest;
-  telemetry::Command command;
-  bool seen = false, pending = false;
-  bool awaitingReboot = false;
-  uint32_t receivedAt = 0, commandAt = 0;
-
-  bool accept(const telemetry::Status &status, uint32_t now) {
-    if (seen && status.boot == latest.boot &&
-        static_cast<int32_t>(status.sequence - latest.sequence) <= 0) { return false; }
-    // A reboot completes R, but must never replay an old r against the new boot.
-    if (seen && status.boot != latest.boot) { pending = false; awaitingReboot = false; }
-    latest = status;
-    receivedAt = now;
-    seen = true;
-    if (pending && status.commandServer == command.server && status.commandId == command.id &&
-        status.appliedCommand == command.action) {
-      pending = false;
-      awaitingReboot = command.action == 'R';
-    }
-    return true;
-  }
+  const telemetry::Status &latest() const { return status; }
 
   bool online(uint32_t now) const {
-    return seen && now - receivedAt <= wireless_config::STALE_MS;
+    return status.boot != 0 && now - received_at <= wireless_config::stale_ms;
   }
-  bool countsAvailable(uint32_t now) const { return online(now) && !awaitingReboot; }
+
+  bool counts_available(uint32_t now) const { return online(now) && !rebooting; }
+
+  // REQUIRES: next passed parse_status, including its nonzero boot ID.
+  // EFFECTS: Replace the snapshot only when fresh. A new boot ends any old reset.
+  void accept(const telemetry::Status &next, uint32_t now) {
+    if (next.boot != status.boot) {
+      pending = false;
+      rebooting = false;
+    } else if (static_cast<int32_t>(next.sequence - status.sequence) <= 0) {
+      return;
+    }
+    status = next;
+    received_at = now;
+    if (pending && status.command_server == command.server && status.command_id == command.id &&
+        status.last_action == command.action) {
+      pending = false;
+      rebooting = command.action == 'R';
+    }
+  }
 
   bool request(char action, uint32_t server, uint32_t id, uint32_t now) {
-    if (!telemetry::validAction(action) || !online(now) || pending || awaitingReboot) { return false; }
-    command = {server, id, latest.boot, action, latest.uptimeMs + wireless_config::COMMAND_TIMEOUT_MS};
-    commandAt = now;
+    if (!telemetry::valid_action(action) || !counts_available(now) || pending) { return false; }
+    command = {server, id, status.boot, action, status.uptime_ms + wireless_config::command_timeout_ms};
+    command_at = now;
     pending = true;
     return true;
   }
 
-  void expire(uint32_t now) {
-    if (now - commandAt >= wireless_config::COMMAND_TIMEOUT_MS) {
+  // EFFECTS: Expire unanswered requests, or return the same command for retry.
+  bool pending_command(uint32_t now, telemetry::Command &result) {
+    if (now - command_at >= wireless_config::command_timeout_ms) {
       pending = false;
-      awaitingReboot = false;
+      rebooting = false;
     }
+    if (!pending) { return false; }
+    result = command;
+    return true;
   }
+
+ private:
+  telemetry::Status status;
+  telemetry::Command command;
+  bool pending = false, rebooting = false;
+  uint32_t received_at = 0, command_at = 0;
 };
 
-WiFiServer server(wireless_config::PORT);
-WiFiClient sensorClient;
+WiFiServer server(wireless_config::port);
+WiFiClient client;
 telemetry::LineBuffer input;
 ServerState state;
-bool debugMode = false;
-uint32_t serverBoot = 0, nextCommandId = 0;
-uint32_t connectedAt = 0, lastDisplay = 0, lastCommandSend = 0;
+bool debug_mode = false;
+uint32_t server_boot = 0, next_id = 0;
+uint32_t connected_at = 0, last_display = 0, last_retry = 0;
 
-void readCommands()
-{
-  while (Serial.available() > 0)
-  {
-    const char command = static_cast<char>(Serial.read());
-    if (command == 'd') { debugMode = true; lastDisplay = millis() - wireless_config::SEND_MS; }
-    else if (command == 'D') { debugMode = false; lastDisplay = millis() - wireless_config::SEND_MS; }
-    else if (command == 'r' || command == 'R')
-    {
-      if (sensorClient.connected() && state.request(command, serverBoot, ++nextCommandId, millis()))
-      {
-        lastCommandSend = millis() - wireless_config::SEND_MS;
+void read_commands() {
+  while (Serial.available() > 0) {
+    const char key = static_cast<char>(Serial.read());
+    const uint32_t now = millis();
+    if (key == 'd' || key == 'D') {
+      debug_mode = key == 'd';
+      last_display = now - wireless_config::send_ms;
+    } else if (telemetry::valid_action(key)) {
+      if (client.connected() && state.request(key, server_boot, ++next_id, now)) {
+        last_retry = now - wireless_config::send_ms;
+      } else if (debug_mode) {
+        Serial.println("[command] Sensor offline or another reset is pending.");
       }
-      else if (debugMode) { Serial.println("[command] Sensor offline or another reset is pending."); }
     }
   }
 }
 
-void receiveStatus()
-{
-  if (!sensorClient.connected())
-  {
-    sensorClient.stop();
-    sensorClient = server.accept();
+void receive_status() {
+  if (!client.connected()) {
+    client.stop();
+    client = server.accept();
     input.reset();
-    connectedAt = millis();
-    if (sensorClient) { sensorClient.setNoDelay(true); }
+    connected_at = millis();
+    if (client) { client.setNoDelay(true); }
   }
-  for (unsigned int bytes = 0; bytes < telemetry::LINE_CAPACITY * 2 && sensorClient.available(); ++bytes)
-  {
-    if (!input.push(static_cast<char>(sensorClient.read()))) { continue; }
+  const unsigned int limit = telemetry::line_capacity * 2;
+  for (unsigned int i = 0; i < limit && client.available(); ++i) {
+    if (!input.push(static_cast<char>(client.read()))) { continue; }
     telemetry::Status status;
-    if (telemetry::parseStatus(input.line(), status)) { state.accept(status, millis()); }
+    if (telemetry::parse_status(input.line(), status)) { state.accept(status, millis()); }
   }
   // A silent or malformed connection must not prevent a later reconnect.
   const uint32_t now = millis();
-  if (sensorClient.connected() && now - connectedAt > wireless_config::STALE_MS && !state.online(now))
-  {
-    sensorClient.stop();
+  if (client.connected() && now - connected_at > wireless_config::stale_ms && !state.online(now)) {
+    client.stop();
     input.reset();
   }
 }
 
-void sendCommand()
-{
+void send_command() {
   const uint32_t now = millis();
-  state.expire(now);
-  if (!state.pending || !sensorClient.connected() || now - lastCommandSend < wireless_config::SEND_MS) { return; }
+  telemetry::Command command;
+  if (!state.pending_command(now, command) || !client.connected() ||
+      now - last_retry < wireless_config::send_ms) { return; }
   char line[96];
-  const unsigned int size = telemetry::formatCommand(state.command, line, sizeof(line));
-  if (size == 0 || sensorClient.write(reinterpret_cast<const uint8_t *>(line), size) != size) { sensorClient.stop(); }
-  lastCommandSend = now;
+  const unsigned int size = telemetry::format_command(command, line, sizeof(line));
+  if (size == 0 || client.print(line) != size) { client.stop(); }
+  last_retry = now;
 }
 
-void reportStatus()
-{
+void report_status() {
   const uint32_t now = millis();
-  if (now - lastDisplay < wireless_config::SEND_MS) { return; }
-  lastDisplay = now;
-  char text[telemetry::LINE_CAPACITY];
-  if (!debugMode)
-  {
-    telemetry::formatCounts(state.latest, state.countsAvailable(now), text, sizeof(text));
+  if (now - last_display < wireless_config::send_ms) { return; }
+  last_display = now;
+  char text[telemetry::line_capacity];
+  if (!debug_mode) {
+    telemetry::format_counts(state.latest(), state.counts_available(now), text, sizeof(text));
     Serial.print(text);
-    return;
-  }
-  if (!state.online(now))
-  {
+  } else if (state.online(now)) {
+    telemetry::format_debug(state.latest(), text, sizeof(text));
+    Serial.print(text);
+    Serial.print("\n");
+  } else {
     Serial.println("[wireless] Sensor offline; waiting for fresh telemetry.");
-    return;
   }
-  telemetry::formatDebug(state.latest, text, sizeof(text));
-  Serial.print(text);
-  Serial.print("\n");
 }
 
-void setup()
-{
+void setup() {
   Serial.setTxBufferSize(2048);
   Serial.begin(115200);
-  serverBoot = esp_random();
-  if (serverBoot == 0) { serverBoot = 1; }
+  server_boot = esp_random();
+  if (server_boot == 0) { server_boot = 1; }
   WiFi.mode(WIFI_AP);
   const IPAddress address(192, 168, 4, 1);
   if (!WiFi.softAPConfig(address, address, IPAddress(255, 255, 255, 0)) ||
-      !WiFi.softAP(wireless_config::SSID, wireless_config::PASSWORD, 1, false, 1))
-  {
+      !WiFi.softAP(wireless_config::ssid, wireless_config::password, 1, false, 1)) {
     Serial.println("[error] Could not start the server Wi-Fi network.");
     return;
   }
   server.begin();
 }
 
-void loop()
-{
-  receiveStatus();
-  readCommands();
-  sendCommand();
-  reportStatus();
+void loop() {
+  receive_status();
+  read_commands();
+  send_command();
+  report_status();
   delay(1);
 }

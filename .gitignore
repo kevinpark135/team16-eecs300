@@ -10,8 +10,5 @@ __MACOSX/
 *.obj
 *.dSYM/
 
-# Code reference files
-/eecs280/
-/final_archive/
-/build/
-/misc/
+# Unused final reference files
+/unused/

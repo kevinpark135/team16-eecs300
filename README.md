@@ -3,7 +3,7 @@
 ## Integrated Counter
 
 The integrated sketch reads one 8x8 LiDAR and one MLX90640 thermal camera
-on the same ESP32. It reuses the tracker's 16x8 field with only its left half active.
+on the same ESP32.
 LiDAR produces completed A/B passage events with a track ID and an
 increasing event sequence. Thermal supplies supporting counts, not directions.
 
@@ -14,11 +14,14 @@ eight-pixel minimum, and joined-blob splitting.
 | File | Role |
 | --- | --- |
 | [integrated.ino](integrated/integrated.ino) | Runs one LiDAR plus thermal validation and publishes final counts to the wireless task. |
-| [WirelessCommunication.cpp](integrated/WirelessCommunication.cpp) | Connects to the server and exchanges status and reset commands in a separate FreeRTOS task. |
+| [regions.hpp](integrated/src/regions.hpp) | Groups cells that share an edge or corner in either sensor grid. |
+| [directionCounter.hpp](integrated/src/lidar/directionCounter.hpp) | Tracks up to two LiDAR centroids and reports their crossing directions. |
+| [blobDetector.hpp](integrated/src/thermal/blobDetector.hpp) | Learns the background and counts warm regions in each complete thermal frame. |
+| [WirelessCommunication.cpp](integrated/src/wireless/WirelessCommunication.cpp) | Connects to the server and exchanges status and reset commands in a separate FreeRTOS task. |
 | [server.ino](server/server.ino) | Creates the Wi-Fi AP, displays received counts, and sends reset requests. |
-| [sharedVariable.h](integrated/sharedVariable.h) | Keeps Wi-Fi settings, shared message types, parsing, and formatting in one header used by both boards. |
+| [WirelessCommunication.h](integrated/src/wireless/WirelessCommunication.h) | Defines Wi-Fi settings, the shared message format, and the sensor's wireless interface. |
 | [passageCounter.hpp](integrated/passageCounter.hpp) | Groups completed passages, validates thermal evidence, and updates IN/OUT/occupancy or rejects unresolved groups. |
-| [systemConfig.hpp](integrated/systemConfig.hpp) | Defines polling and reporting intervals and selects passage-validation settings. |
+| [systemConfig.hpp](integrated/systemConfig.hpp) | Defines polling intervals, passage timing, and the starting occupancy. |
 
 Completed LiDAR events arriving within 200 ms are collected as one group. After that
 collection interval, a group can be accepted if both sensor inputs are fresh and there
@@ -35,7 +38,7 @@ usable when a valid stable empty image follows the passage.
 | Valid images with too few or unstable blobs | Wait until 2000 ms, then count each continuously observed A–middle–B or B–middle–A track in its own direction. |
 | Stale or invalid input, current thermal count above 2, or an over-capacity group | Reject if unresolved at timeout. |
 
-A skipped middle, lost observation, or ambiguous merge disqualifies that path from
+A skipped middle, lost observation, or a region matching both tracks disqualifies that path from
 LiDAR-only approval. Distance alone never approves a passage. A group with any
 unapproved passages increments REJECTED once. Thermal evidence must be at most
 1500 ms old, and the last valid LiDAR observation at most 500 ms old. A maximum of eight
@@ -52,8 +55,8 @@ in the middle, and at arrival. A passage that relies on a two-cell observation
 requires fresh evidence of one stable thermal blob during the crossing.
 
 This validation uses temporal count agreement, not spatial thermal/LiDAR identity matching.
-Close independent passages within 200 ms can be grouped together; adjust `groupMs` in
-`CounterConfig` after physical testing. Stable thermal counts can merge or split people,
+Close independent passages within 200 ms can be grouped together. The setting is
+`group_ms` in `systemConfig.hpp`. Stable thermal counts can merge or split people,
 so strict validation can reject otherwise correct LiDAR passages. The LiDAR detector's
 existing overlap and connected-region limitations still apply.
 
@@ -73,8 +76,8 @@ See the wiring and upload steps in the [submission guide](integrated/README.md).
 
 The integrated firmware uses **128-byte LiDAR transfers and 32-byte thermal reads**.
 The Wire buffer is explicitly set to 128 bytes before I2C initialization. The LiDAR
-packet size is set after successful sensor initialization, and thermal read size is
-selected once during setup.
+packet size is set after successful sensor initialization. The thermal driver
+sets the read size with `read_bytes` in `MLX90640_I2C_Driver.cpp`.
 
 LiDAR remains at 8x8 / 15 Hz, thermal refresh remains at `0x04`, and the shared I2C
 clock remains at 400 kHz. These packet-size settings do not change the sensors'
@@ -88,13 +91,14 @@ The communication files follow the Lab 07 client/server layout:
 ```text
 integrated/
   integrated.ino             # Existing sensor setup, polling, counters, and commands
-  WirelessCommunication.h    # Communication function declarations
-  WirelessCommunication.cpp  # Wi-Fi task, sending status, receiving commands
-  sharedVariable.h           # Wi-Fi settings and shared message definitions
-  passageCounter.hpp         # Existing thermal validation and final counts
-  systemConfig.hpp           # Existing sensor and counter settings
+  passageCounter.hpp         # Thermal validation and final counts
+  systemConfig.hpp           # Sensor and counter settings
+  src/regions.hpp            # Connected cells in either sensor grid
   src/lidar/                 # LiDAR tracker, hardware helpers, and bundled driver
   src/thermal/               # MLX90640 driver, frame processing, and blob detection
+  src/wireless/
+    WirelessCommunication.h    # Wi-Fi settings, shared message format, and sensor interface
+    WirelessCommunication.cpp  # Wi-Fi task, sending status, receiving commands
 server/
   server.ino                 # Server connection, state, output, and commands
 ```
@@ -109,7 +113,7 @@ server state header is needed.
 
 Upload `server/server.ino` to a second ESP32. This board needs only the ESP32 board
 package. Open its Serial Monitor at **115200 baud**. Both sketches share the network
-settings at the top of `integrated/sharedVariable.h`:
+settings at the top of `integrated/src/wireless/WirelessCommunication.h`:
 
 - Wi-Fi AP: `team16`
 - Password: `team16final`
@@ -119,7 +123,7 @@ settings at the top of `integrated/sharedVariable.h`:
 The server creates the network and the sensor joins it automatically. Powering the
 server first is convenient; the client also retries when the server is unavailable.
 Keep `integrated/` and `server/` together when copying the project. The server includes
-`../integrated/sharedVariable.h` so both boards use the same settings and message format.
+`../integrated/src/wireless/WirelessCommunication.h` so both boards use the same settings and message format.
 
 The server starts in counts-only mode. Each update is one line, with a blank line
 between updates:
@@ -164,4 +168,4 @@ Submit the complete `integrated/` and `server/` directories. The Arduino IDE
 needs the ESP32 board package to compile both sketches.
 
 The standalone sensor sketches, desktop thermal viewer, and older revisions
-are stored locally in `final_archive/`. That directory is ignored by Git.
+are stored locally in `unused/final_archive/`. Git ignores `unused/`.

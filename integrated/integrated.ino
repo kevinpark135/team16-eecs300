@@ -1,255 +1,212 @@
 #include <Arduino.h>
+#include <Wire.h>
 #include <esp_system.h>
+#include "passageCounter.hpp"
+#include "src/lidar/directionCounter.hpp"
 #include "src/lidar/lidarCommon.hpp"
-#include "src/lidar/combinedField.hpp"
-#include "systemConfig.hpp"
-#include "src/thermal/thermalCamera.hpp"
 #include "src/thermal/blobDetector.hpp"
-#include "src/thermal/MLX90640_I2C_Driver.h"
-#include "WirelessCommunication.h"
+#include "src/thermal/thermalCamera.hpp"
+#include "src/wireless/WirelessCommunication.h"
+#include "systemConfig.hpp"
 
 using namespace std;
 
 SparkFun_VL53L5CX sensor;
-VL53L5CX_ResultsData lidarData;
-lidar::CombinedField field;
+VL53L5CX_ResultsData lidar_data;
+lidar::Tracker tracker;
 ThermalCamera camera;
-thermal::BlobDetector detector(thermal::doorwayBlobSettings(), thermal::Clock::time_point{});
-const passage::CounterConfig counterConfig = settings::passageSettings();
-passage::PassageCounter people(counterConfig);
-bool showFov = false;
-bool ready = false;
-int lastThermalError = 0;
-uint32_t lastThermalPoll = 0;
-uint32_t lastStatusLog = 0;
-uint32_t lastThermalFrame = 0;
-unsigned long lidarFrames = 0;
-unsigned long lidarErrors = 0;
-int setupError = 0;
-uint32_t bootId = 0, telemetrySequence = 0, lastTelemetry = 0;
-bool rebootRequested = false;
-uint32_t rebootAt = 0;
-telemetry::CommandGuard commandGuard;
+thermal::BlobDetector detector;
+passage::PassageCounter people;
 
-telemetry::Status currentStatus(uint32_t now)
-{
-  telemetry::Status status;
-  status.boot = bootId;
-  status.sequence = telemetrySequence;
-  status.uptimeMs = now;
+telemetry::Status status;
+uint32_t last_poll = 0, thermal_at = 0;
+uint32_t last_log = 0, last_publish = 0;
+bool show_grid = false;
+bool rebooting = false;
+uint32_t reboot_at = 0;
+
+void read_lidar() {
+  if (!sensor.isDataReady()) {
+    if (sensor.lastError.lastErrorCode != SF_VL53L5CX_ERROR_TYPE::NO_ERROR) {
+      ++status.lidar_errors;
+    }
+    return;
+  }
+  if (!sensor.getRangingData(&lidar_data)) {
+    ++status.lidar_errors;
+    return;
+  }
+
+  int distances[lidar::zone_count];
+  bool valid[lidar::zone_count];
+  for (int row = 0; row < lidar::grid_size; ++row) {
+    for (int col = 0; col < lidar::grid_size; ++col) {
+      const int cell = row * lidar::grid_size + col;
+      const int zone = lidar::raw_zone(row, col);
+      distances[cell] = lidar_data.distance_mm[zone];
+      valid[cell] = lidar::valid_reading(lidar_data, zone);
+    }
+  }
+  ++status.lidar_frames;
+  const uint32_t now = millis();
+  const lidar::FrameEvents events = tracker.process_frame(distances, valid, now);
+  people.lidar_frame(events, tracker.calibrated() && !tracker.overflow(), now);
+}
+
+void read_thermal() {
+  const uint32_t now = millis();
+  if (now - last_poll < settings::thermal_poll_ms) { return; }
+  last_poll = now;
+  const int result = camera.poll(now);
+  if (result == 0) { return; }
+  if (result < 0) {
+    status.thermal_error = result;
+    people.thermal_frame(-1, millis());
+    return;
+  }
+  status.thermal_error = 0;
+  thermal_at = millis();
+  const int blobs = detector.process_frame(camera.temperatures());
+  people.thermal_frame(blobs, thermal_at);
+}
+
+void print_grid() {
+  Serial.println();
+  for (int row = 0; row < lidar::grid_size; ++row) {
+    for (int col = 0; col < lidar::grid_size; ++col) {
+      const int zone = lidar::raw_zone(row, col);
+      if (!status.lidar_fresh) { Serial.printf("%5s ", "--"); }
+      else if (!lidar::valid_reading(lidar_data, zone)) { Serial.printf("%5s ", "X"); }
+      else { Serial.printf("%5d ", static_cast<int>(lidar_data.distance_mm[zone])); }
+    }
+    Serial.println();
+  }
+}
+
+// Build one snapshot for local output and the separate Wi-Fi task.
+void update_status(uint32_t now) {
+  status.uptime_ms = now;
   status.in = people.entries();
   status.out = people.exits();
   status.occupancy = people.occupancy();
-  status.ready = ready;
-  status.setupError = setupError;
-  status.calibrated = field.counter.isCalibrated();
-  status.lidarFresh = lidarFrames > 0 && now - field.counter.lastFrameTime() <= counterConfig.lidarFreshMs;
-  status.centroid = status.calibrated && status.lidarFresh ? field.counter.detectionCount() : -1;
-  status.thermal = people.thermalCount(now);
   status.pending = people.pending();
   status.rejected = people.rejected();
-  status.lidarFrames = lidarFrames;
-  status.lidarErrors = lidarErrors;
-  status.thermalError = lastThermalError;
-  status.thermalStatus = static_cast<unsigned int>(detector.latestResult().status);
-  if (ready && now - lastThermalFrame >= static_cast<uint32_t>(detector.config().staleTimeout.count()))
-  {
-    status.thermalStatus = static_cast<unsigned int>(thermal::DetectionStatus::Stale);
-  }
-  status.commandServer = commandGuard.last.server;
-  status.commandId = commandGuard.last.id;
-  status.appliedCommand = commandGuard.last.action;
-  return status;
+  status.calibrated = tracker.calibrated();
+  status.lidar_fresh = status.lidar_frames > 0 &&
+                       now - tracker.last_frame_time() <= settings::lidar_fresh_ms;
+  status.centroid = status.calibrated && status.lidar_fresh ? tracker.count() : -1;
+  status.thermal = people.thermal_count(now);
+  const bool stale = status.ready && now - thermal_at >= thermal::stale_ms;
+  status.thermal_status = static_cast<unsigned>(stale ? thermal::Status::Stale : detector.status());
 }
 
-void publishStatus(uint32_t now, bool force = false)
-{
-  if (!force && now - lastTelemetry < settings::STATUS_LOG_MS) { return; }
-  lastTelemetry = now;
-  ++telemetrySequence;
-  update_shared_status(currentStatus(now));
-}
-
-void applyCommand(char command)
-{
-  if (command == 'r')
-  {
-    people.resetCounts();
-    field.counter.resetCounts();
-    Serial.println("[reset] IN=0 OUT=0 OCCUPANCY=0; pending decisions cleared");
-  }
-  else if (command == 'R' && !rebootRequested)
-  {
-    // Publish the acknowledgement before restarting the sensor ESP32.
-    rebootRequested = true;
-    rebootAt = millis();
-    Serial.println("[reset] Hard reset requested; restarting sensor ESP32.");
-  }
-  else if (command == 'g') { showFov = !showFov; }
-  publishStatus(millis(), true);
-}
-
-void readLidar()
-{
-  if (!sensor.isDataReady())
-  {
-    if (sensor.lastError.lastErrorCode != SF_VL53L5CX_ERROR_TYPE::NO_ERROR)
-    {
-      ++lidarErrors;
-    }
-    return;
-  }
-  if (!sensor.getRangingData(&lidarData)) { ++lidarErrors; return; }
-  int distances[lidar::ZONE_COUNT];
-  bool valid[lidar::ZONE_COUNT];
-  for (int zone = 0; zone < lidar::ZONE_COUNT; ++zone)
-  {
-    distances[zone] = lidarData.distance_mm[zone];
-    valid[zone] = lidar::validReading(lidarData, zone);
-  }
+// Publish setup changes and command acknowledgements immediately.
+void report_status(bool force = false) {
   const uint32_t now = millis();
-  ++lidarFrames;
-  const lidar::FrameEvents events = field.submitSingle(distances, valid, now);
-  people.lidarFrame(events, field.counter.isCalibrated() && !field.counter.overflow(), now);
-}
+  const bool log = status.ready && !force && now - last_log >= settings::log_ms;
+  const bool send = force || now - last_publish >= settings::log_ms;
+  if (!log && !send) { return; }
 
-void readThermal(uint32_t now)
-{
-  if (now - lastThermalPoll < settings::THERMAL_POLL_MS) { return; }
-  lastThermalPoll = now;
-  const int status = camera.poll(now);
-  if (status == 0) { return; }
-  now = millis();
-  if (status < 0)
-  {
-    lastThermalError = status;
-    people.thermalFrame(0, false, now);
-    return;
-  }
-  lastThermalError = 0;
-  lastThermalFrame = now;
-  const thermal::Clock::time_point timestamp{chrono::milliseconds(now)};
-  const thermal::FrameResult &result = detector.processFrame(camera.temperatures(), timestamp);
-  size_t count = 0;
-  const bool valid = result.getBlobCount(count) && !result.dataDegraded;
-  people.thermalFrame(valid ? static_cast<int>(count) : -1, valid, now);
-}
-
-void reportStatus(uint32_t now)
-{
-  if (now - lastStatusLog < settings::STATUS_LOG_MS) { return; }
-  lastStatusLog = now;
-  const telemetry::Status status = currentStatus(now);
-  char text[telemetry::LINE_CAPACITY];
-  if (!status.calibrated)
-  {
-    telemetry::formatDebug(status, text, sizeof(text));
+  update_status(now);
+  if (log) {
+    last_log = now;
+    if (show_grid && status.calibrated) { print_grid(); }
+    char text[telemetry::line_capacity];
+    telemetry::format_debug(status, text, sizeof(text));
     Serial.print(text);
-    return;
   }
-
-  if (showFov)
-  {
-    Serial.println();
-    for (int row = 0; row < lidar::GRID_SIZE; ++row)
-    {
-      for (int column = 0; column < lidar::GRID_SIZE; ++column)
-      {
-        const int zone = lidar::rawZone(row, column, true);
-        if (!status.lidarFresh) { Serial.printf("%5s ", "--"); }
-        else if (!lidar::validReading(lidarData, zone)) { Serial.printf("%5s ", "X"); }
-        else { Serial.printf("%5d ", static_cast<int>(lidarData.distance_mm[zone])); }
-      }
-      Serial.println();
-    }
+  if (send) {
+    last_publish = now;
+    ++status.sequence;
+    update_shared_status(status);
   }
-  telemetry::formatDebug(status, text, sizeof(text));
-  Serial.print(text);
 }
 
-void readCommands()
-{
-  while (Serial.available() > 0)
-  {
-    const char command = static_cast<char>(Serial.read());
-    if (command == 'r' || command == 'R' || command == 'g') { applyCommand(command); }
+void apply_command(char command) {
+  if (command == 'r') {
+    people.reset_counts();
+    Serial.println("[reset] IN=0 OUT=0 OCCUPANCY=0; pending decisions cleared");
+  } else if (command == 'R' && !rebooting) {
+    rebooting = true;
+    reboot_at = millis();
+    Serial.println("[reset] Hard reset requested; restarting sensor ESP32.");
+  } else if (command == 'g') {
+    show_grid = !show_grid;
+  }
+  report_status(true);
+}
+
+void read_commands() {
+  while (Serial.available() > 0) {
+    const char key = static_cast<char>(Serial.read());
+    if (telemetry::valid_action(key) || key == 'g') { apply_command(key); }
   }
   telemetry::Command command;
-  while (read_server_command(command))
-  {
-    if (!rebootRequested && commandGuard.accept(command, bootId, millis())) { applyCommand(command.action); }
+  while (read_server_command(command)) {
+    if (!rebooting && telemetry::accept_command(command, status, millis())) {
+      apply_command(command.action);
+    }
   }
 }
 
-void setup()
-{
-  Serial.setTxBufferSize(2048);
-  Serial.begin(115200);
-  bootId = esp_random();
-  if (bootId == 0) { bootId = 1; }
-  if (!init_wifi_task(bootId)) { Serial.println("[wireless] Could not start communication task."); }
-  publishStatus(millis(), true);
-  delay(1500);
-  Serial.println("[boot] integrated single LiDAR + thermal validation, serial 115200");
-  if (Wire.setBufferSize(128) != 128 ||
-      !Wire.begin(lidar::SDA_PIN, lidar::SCL_PIN, settings::I2C_FREQUENCY_HZ))
-  {
+// EFFECTS: Starts the shared bus and sensors. Returns the failed setup stage or zero.
+int start_sensors() {
+  const int buffer_bytes = 128;
+  if (Wire.setBufferSize(buffer_bytes) != buffer_bytes ||
+      !Wire.begin(lidar::sda_pin, lidar::scl_pin, settings::i2c_hz)) {
     Serial.println("I2C setup failed.");
-    setupError = -1;
-    publishStatus(millis(), true);
-    return;
+    return -1;
   }
   Wire.setTimeOut(50);
-  MLX90640_SetReadChunkBytes(32);
-  pinMode(lidar::LPN_PIN_1, OUTPUT);
-  digitalWrite(lidar::LPN_PIN_1, LOW);
-  delay(200);
-  Serial.printf("[setup] single LiDAR on LPn GPIO%d\r\n", lidar::LPN_PIN_1);
-  const uint8_t address = lidar::wakeSensorAddress(lidar::LPN_PIN_1, lidar::SENSOR_1_ADDRESS, true);
-  if (address == 0 || !lidar::beginSensor(sensor, address) ||
-      !sensor.setResolution(lidar::ZONE_COUNT) ||
-      !sensor.setRangingFrequency(lidar::RANGING_FREQUENCY_HZ) || !sensor.startRanging())
-  {
+  if (!lidar::begin_sensor(sensor)) {
     Serial.println("LiDAR setup failed. Check sensor power and wiring.");
-    setupError = -2;
-    publishStatus(millis(), true);
-    return;
+    return -2;
   }
-  // The library creates its I2C object in begin(); set packet size only after success.
-  sensor.setWireMaxPacketSize(128);
-  int status = 0;
-  for (int attempt = 1; attempt <= 3; ++attempt)
-  {
-    status = camera.begin();
-    if (status == 0) { break; }
-    Serial.printf("[setup] Thermal initialization attempt %d/3 failed: %d\n", attempt, status);
+  sensor.setWireMaxPacketSize(buffer_bytes);
+
+  for (int attempt = 1; attempt <= 3; ++attempt) {
+    status.thermal_error = camera.begin();
+    if (status.thermal_error == 0) { return 0; }
+    Serial.printf("[setup] Thermal initialization attempt %d/3 failed: %d\n",
+                  attempt, status.thermal_error);
   }
-  if (status != 0)
-  {
-    Serial.printf("Thermal setup failed: %d\n", status);
-    setupError = -3;
-    lastThermalError = status;
-    publishStatus(millis(), true);
-    return;
-  }
-  ready = true;
-  lastThermalFrame = millis();
-  publishStatus(millis(), true);
+  Serial.printf("Thermal setup failed: %d\n", status.thermal_error);
+  return -3;
+}
+
+void setup() {
+  Serial.setTxBufferSize(2048);
+  Serial.begin(115200);
+  status.boot = esp_random();
+  if (status.boot == 0) { status.boot = 1; }
+  if (!init_wifi_task(status.boot)) { Serial.println("[wireless] Could not start communication task."); }
+  report_status(true);
+  delay(1500);
+  Serial.println("[boot] integrated single LiDAR + thermal validation, serial 115200");
+
+  status.setup_error = start_sensors();
+  status.ready = status.setup_error == 0;
+  thermal_at = millis();
+  report_status(true);
+  if (!status.ready) { return; }
   Serial.println("Keep all views empty during background calibration.");
   Serial.println("IN=A to B (down), OUT=B to A (up). r=count reset, R=hard reset, g=toggle grid.");
   Serial.println("Thermal verifies passages first. Weak blob evidence allows a full LiDAR path after 2s.");
 }
 
-void loop()
-{
-  readCommands();
-  if (rebootRequested && millis() - rebootAt >= 750) { Serial.flush(); ESP.restart(); }
-  if (!ready) { publishStatus(millis()); delay(10); return; }
-  people.update(millis());
-  readLidar();
-  readThermal(millis());
-  people.update(millis());
-  reportStatus(millis());
-  publishStatus(millis());
-  delay(1);
+void loop() {
+  read_commands();
+  if (rebooting && millis() - reboot_at >= settings::reboot_delay_ms) {
+    Serial.flush();
+    ESP.restart();
+  }
+  if (status.ready) {
+    // Resolve expired groups before new evidence arrives, then check the new frames.
+    people.update(millis());
+    read_lidar();
+    read_thermal();
+    people.update(millis());
+  }
+  report_status();
+  delay(status.ready ? 1 : 10);
 }

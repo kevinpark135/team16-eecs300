@@ -10,98 +10,72 @@
    See the License for the specific language governing permissions and
    limitations under the License.
 */
+// Team 16 adapted this driver for the shared ESP32 bus and 32-byte reads.
 
 #include <Arduino.h>
 #include <Wire.h>
 #include "MLX90640_I2C_Driver.h"
-#include "Thermal_Config.h"
 
 namespace {
-const unsigned int STATUS_REGISTER = 0x8000;
-unsigned int readChunkBytes = I2C_READ_CHUNK_BYTES;
+const unsigned int status_register = 0x8000;
+const unsigned int read_bytes = 32;
 
 // The sensor sends each 16-bit word most-significant byte first.
-void writeWord(uint16_t word) {
+void write_word(uint16_t word) {
   Wire.write(static_cast<uint8_t>(word >> 8));
   Wire.write(static_cast<uint8_t>(word & 0xFF));
 }
 } // namespace
 
-bool MLX90640_SetReadChunkBytes(unsigned int bytes) {
-  if (bytes != 32 && bytes != 128) { return false; }
-  readChunkBytes = bytes;
-  return true;
-}
-
-void MLX90640_I2CInit() {
-  // The sketch configures Wire once, with the project's ESP32 pins.
-}
-
-int MLX90640_I2CRead(uint8_t deviceAddress, unsigned int startAddress,
-                     unsigned int wordCount, uint16_t *data) {
-  if (wordCount > 0 && data == nullptr) {
+int MLX90640_I2CRead(uint8_t device_address, unsigned int start_address,
+                     unsigned int word_count, uint16_t *data) {
+  if (word_count > 0 && data == nullptr) {
     return -1;
   }
-  unsigned int wordsRead = 0;
-  while (wordsRead < wordCount) {
-    unsigned int chunkWords = wordCount - wordsRead;
-    if (chunkWords > readChunkBytes / 2) {
-      chunkWords = readChunkBytes / 2;
+  unsigned int words_read = 0;
+  while (words_read < word_count) {
+    unsigned int chunk_words = word_count - words_read;
+    if (chunk_words > read_bytes / 2) {
+      chunk_words = read_bytes / 2;
     }
-    const unsigned int chunkBytes = chunkWords * 2;
-    Wire.beginTransmission(deviceAddress);
-    writeWord(static_cast<uint16_t>(startAddress));
+    const unsigned int chunk_bytes = chunk_words * 2;
+    Wire.beginTransmission(device_address);
+    write_word(static_cast<uint16_t>(start_address));
     if (Wire.endTransmission(false) != 0) {
       return -1;
     }
-    const size_t received = Wire.requestFrom(deviceAddress, static_cast<size_t>(chunkBytes));
-    if (received != chunkBytes || Wire.available() < static_cast<int>(chunkBytes)) {
+    const size_t received = Wire.requestFrom(device_address, static_cast<size_t>(chunk_bytes));
+    if (received != chunk_bytes || Wire.available() < static_cast<int>(chunk_bytes)) {
       return -3;
     }
-    for (unsigned int i = 0; i < chunkWords; ++i) {
-      const int highByte = Wire.read();
-      const int lowByte = Wire.read();
-      if (highByte < 0 || lowByte < 0) {
+    for (unsigned int i = 0; i < chunk_words; ++i) {
+      const int high_byte = Wire.read();
+      const int low_byte = Wire.read();
+      if (high_byte < 0 || low_byte < 0) {
         return -3;
       }
-      data[wordsRead] = static_cast<uint16_t>((highByte << 8) | lowByte);
-      ++wordsRead;
+      data[words_read] = static_cast<uint16_t>((high_byte << 8) | low_byte);
+      ++words_read;
     }
-    startAddress += chunkWords;
+    start_address += chunk_words;
   }
   return 0;
 }
 
-void MLX90640_I2CFreqSet(int frequencyKHz) {
-  Wire.setClock(static_cast<unsigned long>(frequencyKHz) * 1000UL);
-}
-
-int MLX90640_I2CWrite(uint8_t deviceAddress, unsigned int writeAddress, uint16_t data) {
-  Wire.beginTransmission(deviceAddress);
-  writeWord(static_cast<uint16_t>(writeAddress));
-  writeWord(data);
+int MLX90640_I2CWrite(uint8_t device_address, unsigned int write_address, uint16_t data) {
+  Wire.beginTransmission(device_address);
+  write_word(static_cast<uint16_t>(write_address));
+  write_word(data);
   if (Wire.endTransmission() != 0) {
     return -1;
   }
   uint16_t readback = 0;
-  const int status = MLX90640_I2CRead(deviceAddress, writeAddress, 1, &readback);
+  const int status = MLX90640_I2CRead(device_address, write_address, 1, &readback);
   if (status != 0) {
     return status;
   }
-#if THERMAL_DIAGNOSTIC_MODE
-  static uint8_t statusWriteLogs = 0;
-  if (writeAddress == STATUS_REGISTER && statusWriteLogs < 8) {
-    Serial.print("[I2C write] address=0x");
-    Serial.print(writeAddress, HEX);
-    Serial.print(" wrote=0x");
-    Serial.print(data, HEX);
-    Serial.print(" read=0x");
-    Serial.println(readback, HEX);
-    ++statusWriteLogs;
-  }
-#endif
   // The sensor changes its status bits itself; only stable registers can match.
-  if (writeAddress != STATUS_REGISTER && readback != data) {
+  if (write_address != status_register && readback != data) {
     return -2;
   }
   return 0;

@@ -14,22 +14,15 @@
    limitations under the License.
 
 */
+// Team 16 adapted this driver for the shared ESP32 bus and 32-byte reads.
 #pragma once
 
 #include <stdint.h>
 
-// Preserve the standalone default; integrated selects 128 bytes after sizing Wire.
-const unsigned int I2C_READ_CHUNK_BYTES = 32;
-
-// Set during initialization. The Wire buffer must fit the selected size.
-bool MLX90640_SetReadChunkBytes(unsigned int bytes);
-
-void MLX90640_I2CInit();
-// REQUIRES: data has room for wordCount words; addresses are sensor word addresses.
+// REQUIRES: data has room for word_count words; addresses are sensor word addresses.
 // MODIFIES: data and Wire.
 // EFFECTS: Returns 0 on success, -1 on a bus error, or -3 on a short read.
-int MLX90640_I2CRead(uint8_t deviceAddress, unsigned int startAddress,
-                     unsigned int wordCount, uint16_t *data);
+int MLX90640_I2CRead(uint8_t device_address, unsigned int start_address,
+                     unsigned int word_count, uint16_t *data);
 // EFFECTS: Returns 0 on success, or -1/-2/-3 for bus/readback/read errors.
-int MLX90640_I2CWrite(uint8_t deviceAddress, unsigned int writeAddress, uint16_t data);
-void MLX90640_I2CFreqSet(int frequencyKHz);
+int MLX90640_I2CWrite(uint8_t device_address, unsigned int write_address, uint16_t data);

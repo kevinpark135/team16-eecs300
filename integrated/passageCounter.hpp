@@ -1,189 +1,183 @@
 #pragma once
 
-#include "src/lidar/directionCounter.hpp"
-#include <cstdint>
+#include "src/lidar/counterTypes.hpp"
+#include "systemConfig.hpp"
 
 namespace passage {
-struct CounterConfig {
-  std::uint32_t groupMs = 200;
-  std::uint32_t windowMs = 2000;
-  std::uint32_t thermalFreshMs = 1500;
-  std::uint32_t lidarFreshMs = 500;
-  int stableThermalFrames = 2;
-  long initialOccupancy = 0;
-};
-
-// Queue completed LiDAR passages; thermal counts validate, never create directions.
+// LiDAR supplies direction. Thermal counts can confirm a crossing, never create one.
 class PassageCounter {
  public:
-  explicit PassageCounter(CounterConfig settings = {}) : config(settings) {}
-  unsigned long entries() const { return entryCount; }
-  unsigned long exits() const { return exitCount; }
-  unsigned long rejected() const { return rejectedCount; }
+  unsigned long entries() const { return in_count; }
+  unsigned long exits() const { return out_count; }
+  unsigned long rejected() const { return rejects; }
   long occupancy() const {
-    return config.initialOccupancy + static_cast<long>(entryCount) - static_cast<long>(exitCount);
+    return settings::initial_occupancy + static_cast<long>(in_count) - static_cast<long>(out_count);
   }
   int pending() const {
     int count = 0;
-    for (const auto &group : groups) { if (group.active) { ++count; } }
+    for (const Group &group : groups) {
+      if (group.active) { ++count; }
+    }
     return count;
   }
-  int thermalCount(std::uint32_t now) const {
-    return thermalFresh(now) ? stableCount : -1;
+
+  // Keep calibration, live tracks and the last sequence number across a count reset.
+  void reset_counts() {
+    in_count = out_count = rejects = 0;
+    for (Group &group : groups) { group = Group{}; }
+    for (Evidence &item : evidence) { item = Evidence{}; }
   }
 
-  // Clear queued decisions too, but keep the thermal model and sequence watermark.
-  void resetCounts() {
-    entryCount = exitCount = rejectedCount = 0;
-    for (auto &group : groups) { group = Group{}; }
-    positiveSeen[0] = positiveSeen[1] = false;
+  int thermal_count(std::uint32_t now) const {
+    if (!thermal_fresh(now) || repeats < settings::stable_frames) { return -1; }
+    return blobs;
   }
 
-  void thermalFrame(int count, bool valid, std::uint32_t now) {
-    if (!thermalFresh(now)) { candidateFrames = 0; }
-    thermalAt = now;
-    thermalSeen = true;
-    thermalValid = valid && count >= 0;
-    if (!thermalValid) { candidateFrames = 0; stableCount = -1; return; }
-    if (count != candidateCount) { candidateCount = count; candidateFrames = 0; }
-    if (candidateFrames < config.stableThermalFrames) { ++candidateFrames; }
-    stableCount = candidateFrames >= config.stableThermalFrames ? count : -1;
-    if (stableCount == 1 || stableCount == 2) {
-      const int index = stableCount - 1;
-      positiveSeen[index] = true;
-      positiveAt[index] = now;
+  // REQUIRES: count is the current blob count, or -1 for unusable data.
+  // EFFECTS: Remember stable positive counts even if the doorway later clears.
+  void thermal_frame(int count, std::uint32_t now) {
+    if (!thermal_fresh(now) || count != blobs) { repeats = 0; }
+    thermal_at = now;
+    blobs = count;
+    if (count < 0) { return; }
+    if (repeats < settings::stable_frames) { ++repeats; }
+    if (thermal_count(now) >= 1 && count <= lidar::max_objects) {
+      evidence[count - 1] = {true, now};
     }
   }
 
-  void lidarFrame(const lidar::FrameEvents &events, bool valid, std::uint32_t now) {
-    if (!events.processed) { return; }
-    lidarSeen = true;
-    lidarAt = now;
-    lidarValid = valid;
+  // REQUIRES: events come from one LiDAR frame, in sequence order.
+  // EFFECTS: Check small targets immediately and queue normal crossings.
+  void lidar_frame(const lidar::FrameEvents &events, bool valid, std::uint32_t now) {
+    lidar_at = now;
+    lidar_valid = valid;
     if (!valid) { return; }
-    for (int i = 0; i < events.crossingCount && i < lidar::MAX_OBJECTS; ++i) {
-      const auto &event = events.crossings[i];
-      if (event.direction == direction_counter::NONE || event.trackId == 0) { continue; }
-      // Sequence numbers distinguish a real round trip from a replayed frame.
-      if (hasSequence && static_cast<std::int32_t>(event.sequence - lastSequence) <= 0) { continue; }
-      hasSequence = true;
-      lastSequence = event.sequence;
-      if (!event.requiresThermal) {
-        append(event, now);
+    for (int i = 0; i < events.count && i < lidar::max_objects; ++i) {
+      const lidar::Crossing &event = events.crossings[i];
+      if (event.direction == lidar::Direction::None || event.track_id == 0) { continue; }
+      if (has_sequence && static_cast<std::int32_t>(event.sequence - last_sequence) <= 0) {
         continue;
       }
-      // Evidence recorded before this track departed cannot approve a two-cell path.
-      const bool confirmed = thermalFresh(now) && candidateCount <= 1 && positiveSeen[0] &&
-          now - positiveAt[0] <= config.thermalFreshMs &&
-          static_cast<std::int32_t>(positiveAt[0] - event.departureAt) >= 0;
-      if (!event.observedFullPath || !confirmed) {
-        ++rejectedCount;
-      } else if (event.direction == direction_counter::RIGHT) {
-        ++entryCount;
-      } else {
-        ++exitCount;
-      }
+      has_sequence = true;
+      last_sequence = event.sequence;
+      if (event.needs_heat) { check_small(event, now); }
+      else { add_crossing(event, now); }
     }
   }
 
-  // No global WAIT_CLEAR: an occupied view cannot lock out later passages.
+  // Resolve groups as soon as heat confirms them, or at the two-second deadline.
   void update(std::uint32_t now) {
-    for (auto &group : groups) {
-      if (!group.active || now - group.startedAt < config.groupMs) { continue; }
-      if (now - group.startedAt >= config.windowMs) {
-        if (!group.conflicting && lidarFresh(now) && thermalFresh(now) &&
-            candidateCount <= lidar::MAX_OBJECTS) {
-          entryCount += group.fullPathIn;
-          exitCount += group.fullPathOut;
-          if (group.fullPathIn != group.in || group.fullPathOut != group.out) { ++rejectedCount; }
-        } else { ++rejectedCount; }
-        group = Group{};
+    for (Group &group : groups) {
+      if (!group.active) { continue; }
+      const std::uint32_t age = now - group.start;
+      if (age < settings::group_ms) { continue; }
+
+      const bool valid = !group.conflict && lidar_valid && now - lidar_at <= settings::lidar_fresh_ms &&
+                         thermal_fresh(now) && blobs <= lidar::max_objects;
+      if (age >= settings::window_ms) {
+        if (valid) {
+          in_count += group.full_in;
+          out_count += group.full_out;
+        }
+        if (!valid || group.full_in != group.in || group.full_out != group.out) { ++rejects; }
+      } else if (valid && thermal_count(now) >= 0 && confirmed(group, now)) {
+        in_count += group.in;
+        out_count += group.out;
+      } else {
         continue;
       }
-      if (!lidarFresh(now) || !thermalFresh(now) || stableCount < 0 || stableCount > 2) { continue; }
-      const int evidence = evidenceCount(group, now);
-      if (group.conflicting || group.objectCount > evidence || evidence < 1) { continue; }
-      entryCount += group.in;
-      exitCount += group.out;
       group = Group{};
     }
   }
 
  private:
-  static constexpr int MAX_GROUPS = 8;
-  struct Group {
-    bool active = false;
-    bool conflicting = false;
-    std::uint32_t startedAt = 0;
-    std::uint32_t ids[lidar::MAX_OBJECTS] = {};
-    int objectCount = 0;
-    int in = 0;
-    int out = 0;
-    int fullPathIn = 0;
-    int fullPathOut = 0;
+  struct Evidence {
+    bool seen = false;
+    std::uint32_t time = 0;
   };
 
-  bool thermalFresh(std::uint32_t now) const {
-    return thermalSeen && thermalValid && now - thermalAt <= config.thermalFreshMs;
-  }
-  bool lidarFresh(std::uint32_t now) const {
-    return lidarSeen && lidarValid && now - lidarAt <= config.lidarFreshMs;
-  }
-  int evidenceCount(const Group &group, std::uint32_t now) const {
-    for (int count = 2; count >= 1; --count) {
-      const int index = count - 1;
-      if (!positiveSeen[index] || now - positiveAt[index] > config.thermalFreshMs) { continue; }
-      const std::int32_t offset = static_cast<std::int32_t>(positiveAt[index] - group.startedAt);
-      if (offset >= -static_cast<std::int32_t>(config.thermalFreshMs) &&
-          offset < static_cast<std::int32_t>(config.windowMs)) { return count; }
-    }
-    return 0;
-  }
-  void append(const lidar::CrossingEvent &event, std::uint32_t now) {
-    Group *target = nullptr;
-    for (auto &group : groups) {
-      if (group.active && now - group.startedAt < config.groupMs) { target = &group; break; }
-    }
-    if (target == nullptr) {
-      for (auto &group : groups) {
-        if (!group.active) {
-          group = Group{};
-          group.active = true;
-          group.startedAt = now;
-          target = &group;
-          break;
-        }
+  struct Group {
+    bool active = false;
+    bool conflict = false;
+    std::uint32_t start = 0;
+    std::uint32_t ids[lidar::max_objects] = {};
+    int people = 0;
+    int in = 0, out = 0;
+    int full_in = 0, full_out = 0;
+
+    // A return trip adds a crossing, but the same person needs only one blob.
+    void record_id(std::uint32_t id) {
+      for (int i = 0; i < people; ++i) {
+        if (ids[i] == id) { return; }
       }
+      if (people == lidar::max_objects) { conflict = true; }
+      else { ids[people++] = id; }
     }
-    if (target == nullptr) { ++rejectedCount; return; }
-    bool known = false;
-    for (int i = 0; i < target->objectCount; ++i) {
-      if (target->ids[i] == event.trackId) { known = true; }
-    }
-    if (!known) {
-      if (target->objectCount == lidar::MAX_OBJECTS) { target->conflicting = true; return; }
-      target->ids[target->objectCount++] = event.trackId;
-    }
-    if (event.direction == direction_counter::RIGHT) {
-      ++target->in;
-      if (event.observedFullPath) { ++target->fullPathIn; }
-    } else if (event.direction == direction_counter::LEFT) {
-      ++target->out;
-      if (event.observedFullPath) { ++target->fullPathOut; }
-    }
+  };
+
+  static const int max_groups = 8;
+  Group groups[max_groups];
+  unsigned long in_count = 0, out_count = 0, rejects = 0;
+  std::uint32_t thermal_at = 0, lidar_at = 0;
+  bool lidar_valid = false;
+  int blobs = -1, repeats = 0;
+  Evidence evidence[lidar::max_objects]; // Index 0 means one blob, index 1 means two.
+  bool has_sequence = false;
+  std::uint32_t last_sequence = 0;
+
+  bool thermal_fresh(std::uint32_t now) const {
+    return blobs >= 0 && now - thermal_at <= settings::thermal_fresh_ms;
   }
 
-  CounterConfig config;
-  Group groups[MAX_GROUPS];
-  unsigned long entryCount = 0, exitCount = 0, rejectedCount = 0;
-  bool thermalSeen = false, thermalValid = false;
-  std::uint32_t thermalAt = 0;
-  int candidateCount = -1, candidateFrames = 0, stableCount = -1;
-  bool positiveSeen[2] = {};
-  std::uint32_t positiveAt[2] = {};
-  bool lidarSeen = false, lidarValid = false;
-  std::uint32_t lidarAt = 0;
-  bool hasSequence = false;
-  std::uint32_t lastSequence = 0;
+  // A two-cell target needs one stable blob observed after its departure.
+  void check_small(const lidar::Crossing &event, std::uint32_t now) {
+    const Evidence &one = evidence[0];
+    const bool recent = one.seen && now - one.time <= settings::thermal_fresh_ms &&
+                        static_cast<std::int32_t>(one.time - event.departure_at) >= 0;
+    if (!event.full_path || !recent || !thermal_fresh(now) || blobs > 1) { ++rejects; }
+    else if (event.direction == lidar::Direction::Enter) { ++in_count; }
+    else { ++out_count; }
+  }
+
+  bool confirmed(const Group &group, std::uint32_t now) const {
+    for (int count = group.people; count <= lidar::max_objects; ++count) {
+      const Evidence &item = evidence[count - 1];
+      if (!item.seen || now - item.time > settings::thermal_fresh_ms) { continue; }
+      const auto offset = static_cast<std::int32_t>(item.time - group.start);
+      if (offset >= -static_cast<std::int32_t>(settings::thermal_fresh_ms) &&
+          offset < static_cast<std::int32_t>(settings::window_ms)) { return true; }
+    }
+    return false;
+  }
+
+  // Reuse the current group before opening a new one in the first free slot.
+  Group *find_group(std::uint32_t now) {
+    Group *free_slot = nullptr;
+    for (Group &group : groups) {
+      if (group.active && now - group.start < settings::group_ms) { return &group; }
+      if (!group.active && !free_slot) { free_slot = &group; }
+    }
+    if (free_slot) {
+      free_slot->active = true;
+      free_slot->start = now;
+    }
+    return free_slot;
+  }
+
+  void add_crossing(const lidar::Crossing &event, std::uint32_t now) {
+    Group *group = find_group(now);
+    if (!group) {
+      ++rejects;
+      return;
+    }
+    group->record_id(event.track_id);
+    if (event.direction == lidar::Direction::Enter) {
+      ++group->in;
+      if (event.full_path) { ++group->full_in; }
+    } else {
+      ++group->out;
+      if (event.full_path) { ++group->full_out; }
+    }
+  }
 };
 } // namespace passage

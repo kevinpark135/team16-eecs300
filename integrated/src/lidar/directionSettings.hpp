@@ -2,47 +2,26 @@
 
 #include <cstdint>
 
-namespace direction_counter {
-// Shared with the integration event consumer and legacy host tests.
-const int GRID_SIZE = 8;
-const int ZONE_COUNT = GRID_SIZE * GRID_SIZE;
-const int CALIBRATION_FRAMES = 15;
-const int OBJECT_DELTA_MM = 150;
-const int MAX_OBJECT_DISTANCE_MM = 1200;
-const int MIN_OBJECT_CELLS = 3;
-const int SMALL_OBJECT_CELLS = 2;
-const int SMALL_OBJECT_MIN_DISTANCE_MM = 600;
-const int LOST_RESET_FRAMES = 5;
-enum Direction { NONE, LEFT, RIGHT };
-}
-
 namespace lidar {
-const int FIELD_WIDTH = 16;
-const int FIELD_HEIGHT = 8;
-const int FIELD_CELLS = FIELD_WIDTH * FIELD_HEIGHT;
-const int MAX_OBJECTS = 2;
-// Ignore near-zero readings seen in the empty doorway.
-const int MIN_VALID_DISTANCE_MM = 30;
-const std::uint32_t PAIR_MAX_AGE_MS = 100;
+const int grid_size = 8;
+const int zone_count = grid_size * grid_size;
+const int max_objects = 2;
+const int calibration_frames = 15;
+const int min_distance_mm = 30;
+const int min_rise_mm = 150;
+const int max_distance_mm = 1200; // Used only if the floor distance is unknown.
+const int min_cells = 3;
+const int small_cells = 2;
+const int small_min_mm = 600;
 
-struct MultiObjectConfig {
-  std::uint32_t frameTimeoutMs = 500;
-  float maxMatchDistanceCells = 5.0f;
-  // Entry limits and wider hold limits for a confirmed duplicate pair.
-  bool mergeEnabled = true;
-  float mergeCenterHalfWidthCells = 4.0f;
-  float mergeMaxYDifferenceCells = 1.0f;
-  float mergeMaxDistanceDifferenceMm = 150.0f;
-  int mergeConfirmFrames = 2;
-  float mergeKeepCenterHalfWidthCells = 5.0f;
-  float mergeKeepMaxYDifferenceCells = 1.5f;
-  float mergeKeepMaxDistanceDifferenceMm = 225.0f;
-  int mergeReleaseFrames = 3;
-  int mergeSeparationConfirmFrames = 2;
-  int mergeReevaluateFrames = 4;
-  float zoneAEnd = 2.0f;
-  float zoneBStart = 5.0f;
-  int zoneConfirmFrames = 1;
-};
+const float zone_a_end = 2.0f;
+const float zone_b_start = 5.0f;
+const float match_radius = 5.0f;
+const int max_misses = 5;
+const std::uint32_t track_timeout_ms = 500;
 
+// Both the printed grid and tracker use this rotation. Raw left-to-right is OUT.
+inline int raw_zone(int row, int col) {
+  return col * grid_size + (grid_size - 1 - row);
 }
+} // namespace lidar

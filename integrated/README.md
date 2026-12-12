@@ -7,11 +7,14 @@ are included under `integrated/src`.
 
 ## Wiring the sensor ESP32
 
+Use the Right LiDAR header. Mount the PCB with the components facing the floor
+and the ESP32 antenna pointing toward the IN side of the doorway.
+
 | Signal | ESP32 connection |
 | --- | --- |
 | LiDAR SDA and MLX90640 SDA | GPIO21 |
 | LiDAR SCL and MLX90640 SCL | GPIO22 |
-| LiDAR LPn | GPIO26 |
+| LiDAR LPn (Right LiDAR header) | GPIO19 |
 | Both sensor grounds | GND |
 
 Power each sensor according to its module's supply rating. The server ESP32
@@ -23,7 +26,8 @@ requires only power and a serial connection for the display and commands.
 2. Open `integrated/integrated.ino`, select the sensor ESP32's port, and upload
    it. Keep the doorway empty while both sensors calibrate.
 3. Open the server's Serial Monitor at **115200 baud**. The two ESP32s connect
-   directly over Wi-Fi. Both sketches use the settings in `integrated/sharedVariable.h`.
+   directly over Wi-Fi. Both sketches use the settings in
+   `integrated/src/wireless/WirelessCommunication.h`.
 
 | Server Serial Monitor command | Action |
 | --- | --- |
