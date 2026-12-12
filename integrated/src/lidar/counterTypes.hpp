@@ -3,6 +3,8 @@
 #include "directionSettings.hpp"
 
 namespace lidar {
+using namespace std;
+
 enum class Direction { None, Exit, Enter };
 enum class Zone { Unknown, A, Middle, B };
 
@@ -19,12 +21,12 @@ struct Detection {
 };
 
 struct Crossing {
-  std::uint32_t sequence = 0;
-  std::uint32_t track_id = 0;
+  uint32_t sequence = 0;
+  uint32_t track_id = 0;
   Direction direction = Direction::None;
   bool full_path = false;
   bool needs_heat = false;
-  std::uint32_t departure_at = 0;
+  uint32_t departure_at = 0;
 };
 
 struct FrameEvents {
@@ -33,16 +35,16 @@ struct FrameEvents {
 };
 
 struct Track {
-  std::uint32_t id = 0;
+  uint32_t id = 0;
   Detection last;
   int misses = 0;
-  std::uint32_t last_seen = 0;
+  uint32_t last_seen = 0;
   float vx = 0, vy = 0; // Cells per millisecond.
   Zone start = Zone::Unknown;
   bool clear_start = false;
   bool saw_middle = false;
   bool needs_heat = false;
-  std::uint32_t departure_at = 0;
+  uint32_t departure_at = 0;
 
   bool active() const { return id != 0; }
 
@@ -54,7 +56,7 @@ struct Track {
   }
 
   // Only consecutive sightings provide a velocity for the next prediction.
-  void move_to(const Detection &pos, std::uint32_t now) {
+  void move_to(const Detection &pos, uint32_t now) {
     vx = 0;
     vy = 0;
     if (last.cells > 0 && misses == 0 && now != last_seen) {

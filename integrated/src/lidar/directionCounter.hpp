@@ -5,17 +5,19 @@
 #include <algorithm>
 
 namespace lidar {
+using namespace std;
+
 class Tracker {
  public:
   bool calibrated() const { return frames >= calibration_frames; }
   bool overflow() const { return regions > max_objects; }
-  int count() const { return std::min(regions, max_objects); }
-  std::uint32_t last_frame_time() const { return last_frame; }
+  int count() const { return min(regions, max_objects); }
+  uint32_t last_frame_time() const { return last_frame; }
 
   // REQUIRES: Both arrays contain one rotated 8x8 frame in row order.
   // MODIFIES: Learns the floor first, then updates up to two tracks.
   // EFFECTS: Returns each completed crossing once. PassageCounter validates it.
-  FrameEvents process_frame(const int distances[], const bool valid[], std::uint32_t now) {
+  FrameEvents process_frame(const int distances[], const bool valid[], uint32_t now) {
     FrameEvents events;
     for (Track &track : tracks) {
       if (track.active() && now - track.last_seen > track_timeout_ms) {
@@ -44,9 +46,9 @@ class Tracker {
   int regions = 0;
   Detection objects[max_objects];
   Track tracks[max_objects];
-  std::uint32_t next_id = 1;
-  std::uint32_t next_sequence = 1;
-  std::uint32_t last_frame = 0;
+  uint32_t next_id = 1;
+  uint32_t next_sequence = 1;
+  uint32_t last_frame = 0;
 
   bool floor_known(int cell) const {
     return samples[cell] >= calibration_frames / 2;
@@ -114,12 +116,12 @@ class Tracker {
       regions = 1;
     }
     if (regions == 2 && objects[1].cells > objects[0].cells) {
-      std::swap(objects[0], objects[1]);
+      swap(objects[0], objects[1]);
     }
   }
 
   // Return squared prediction error, or -1 if neither position is close enough.
-  float match_cost(const Track &track, const Detection &pos, std::uint32_t now) const {
+  float match_cost(const Track &track, const Detection &pos, uint32_t now) const {
     if (!track.active()) { return -1; }
     const float elapsed = now - track.last_seen;
     const float dx = pos.x - (track.last.x + track.vx * elapsed);
@@ -134,7 +136,7 @@ class Tracker {
 
   // Try each pairing of the two tracks. Prefer more matches, then less error.
   // A choice of -1 means that track was missed.
-  void match_tracks(std::uint32_t now, int match[]) const {
+  void match_tracks(uint32_t now, int match[]) const {
     int best_count = -1;
     float best_cost = 0;
     for (int a = -1; a < regions; ++a) {
@@ -156,7 +158,7 @@ class Tracker {
     }
   }
 
-  void update_tracks(std::uint32_t now, FrameEvents &events) {
+  void update_tracks(uint32_t now, FrameEvents &events) {
     int match[max_objects] = {-1, -1};
     match_tracks(now, match);
     const bool ambiguous = regions == 1 && match_cost(tracks[0], objects[0], now) >= 0 &&
@@ -179,7 +181,7 @@ class Tracker {
 
   // An uninterrupted A-middle-B or B-middle-A path can support weak heat evidence.
   // An ambiguous observation can give direction but cannot prove a full path.
-  void observe(Track &track, const Detection &pos, std::uint32_t now,
+  void observe(Track &track, const Detection &pos, uint32_t now,
                bool ambiguous, FrameEvents &events) {
     track.move_to(pos, now);
     const bool small = pos.cells == small_cells;

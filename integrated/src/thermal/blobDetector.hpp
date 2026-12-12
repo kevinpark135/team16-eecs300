@@ -7,6 +7,8 @@
 #include <vector>
 
 namespace thermal {
+using namespace std;
+
 const int width = 32;
 const int height = 24;
 const int pixel_count = width * height;
@@ -14,7 +16,7 @@ const int calibration_frames = 20;
 const float min_temp_c = 24.0f;
 const float min_rise_c = 2.0f;
 const int min_area = 8;
-const std::uint32_t stale_ms = 2000;
+const uint32_t stale_ms = 2000;
 
 // The order is part of the wireless status message.
 enum class Status { Waiting, Calibrating, Ready, Degraded, Invalid, Stale };
@@ -35,7 +37,7 @@ class BlobDetector {
     bool warm[pixel_count] = {};
     int valid = 0;
     for (int i = 0; i < pixel_count; ++i) {
-      if (!std::isfinite(temp[i]) || !std::isfinite(background[i])) { continue; }
+      if (!isfinite(temp[i]) || !isfinite(background[i])) { continue; }
       ++valid;
       const double rise = static_cast<double>(temp[i]) - background[i];
       warm[i] = temp[i] >= min_temp_c && rise >= min_rise_c;
@@ -64,7 +66,7 @@ class BlobDetector {
  private:
   Status state = Status::Waiting;
   int frames = 0;
-  std::vector<float> samples[pixel_count];
+  vector<float> samples[pixel_count];
   float background[pixel_count] = {};
 
   // Take each pixel's median to limit the effect of isolated hot readings.
@@ -72,18 +74,18 @@ class BlobDetector {
     state = Status::Invalid;
     for (int i = 0; i < pixel_count; ++i) {
       if (frames == 0) { samples[i].reserve(calibration_frames); }
-      if (std::isfinite(temp[i])) {
+      if (isfinite(temp[i])) {
         samples[i].push_back(temp[i]);
         state = Status::Calibrating;
       }
     }
     if (++frames < calibration_frames) { return; }
     for (int i = 0; i < pixel_count; ++i) {
-      std::vector<float> &values = samples[i];
+      vector<float> &values = samples[i];
       const int n = values.size();
       background[i] = NAN;
       if (n >= (calibration_frames + 1) / 2) {
-        std::sort(values.begin(), values.end());
+        sort(values.begin(), values.end());
         const double low = values[(n - 1) / 2];
         const double high = values[n / 2];
         background[i] = static_cast<float>((low + high) / 2.0);
@@ -128,7 +130,7 @@ class BlobDetector {
       const int left = peak(area, rise, 0, gap, 1);
       const int right = peak(area, rise, length - 1, gap, -1);
       if (left < 0 || right < 0 || right - left < min_separation) { continue; }
-      const double depth = std::min(rise[left], rise[right]) - rise[gap];
+      const double depth = min(rise[left], rise[right]) - rise[gap];
       if (depth >= min_depth_c) { return true; }
     }
     return false;

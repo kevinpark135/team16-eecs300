@@ -14,7 +14,10 @@
 
 #include <Arduino.h>
 #include <Wire.h>
+#include <cstddef>
 #include "MLX90640_I2C_Driver.h"
+
+using namespace std;
 
 namespace {
 const unsigned int status_register = 0x8000;

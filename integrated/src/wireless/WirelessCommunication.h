@@ -1,41 +1,45 @@
 #pragma once
 
-#include <cstdint>
+#include <stdint.h>
 #include <cstdio>
 #include <cstring>
 
 // Shared Wi-Fi settings and message definitions for the two sketches.
 namespace wireless_config {
+using namespace std;
+
 // Both boards use this local network; no external router is needed.
 constexpr char ssid[] = "team16";
 constexpr char password[] = "team16final";
-constexpr std::uint16_t port = 80;
-constexpr std::uint32_t send_ms = 500;
-constexpr std::uint32_t stale_ms = 2500;
-constexpr std::uint32_t command_timeout_ms = 5000;
+constexpr uint16_t port = 80;
+constexpr uint32_t send_ms = 500;
+constexpr uint32_t stale_ms = 2500;
+constexpr uint32_t command_timeout_ms = 5000;
 }
 
 namespace telemetry {
+using namespace std;
+
 constexpr unsigned int line_capacity = 512;
 
 struct Status {
-  std::uint32_t boot = 0, sequence = 0, uptime_ms = 0;
-  std::uint32_t in = 0, out = 0;
+  uint32_t boot = 0, sequence = 0, uptime_ms = 0;
+  uint32_t in = 0, out = 0;
   int occupancy = 0;
   int centroid = -1, thermal = -1;
-  std::uint32_t pending = 0, rejected = 0, lidar_frames = 0, lidar_errors = 0;
+  uint32_t pending = 0, rejected = 0, lidar_frames = 0, lidar_errors = 0;
   int thermal_error = 0;
   bool ready = false, calibrated = false, lidar_fresh = false;
-  std::uint32_t thermal_status = 0;
-  std::uint32_t command_server = 0, command_id = 0;
+  uint32_t thermal_status = 0;
+  uint32_t command_server = 0, command_id = 0;
   char last_action = '-';
   int setup_error = 0, rssi = 0;
 };
 
 struct Command {
-  std::uint32_t server = 0, id = 0, target_boot = 0;
+  uint32_t server = 0, id = 0, target_boot = 0;
   char action = '-';
-  std::uint32_t expires_at = 0; // Uses the target sensor's uptime, not the server clock.
+  uint32_t expires_at = 0; // Uses the target sensor's uptime, not the server clock.
 };
 
 inline bool valid_action(char action) { return action == 'r' || action == 'R'; }
@@ -68,14 +72,14 @@ class Reader {
  public:
   explicit Reader(const char *line) : cursor(line) {}
   bool prefix(const char *text) {
-    const unsigned int size = std::strlen(text);
-    if (std::strncmp(cursor, text, size) != 0) { return false; }
+    const unsigned int size = strlen(text);
+    if (strncmp(cursor, text, size) != 0) { return false; }
     cursor += size;
     return true;
   }
-  bool number(std::uint32_t &value) {
+  bool number(uint32_t &value) {
     if (*cursor < '0' || *cursor > '9') { return false; }
-    std::uint32_t result = 0;
+    uint32_t result = 0;
     while (*cursor >= '0' && *cursor <= '9') {
       const unsigned int digit = *cursor - '0';
       ++cursor;
@@ -88,16 +92,16 @@ class Reader {
   bool number(int &value) {
     const bool negative = *cursor == '-';
     if (negative) { ++cursor; }
-    std::uint32_t magnitude = 0;
+    uint32_t magnitude = 0;
     if (!number(magnitude)) { return false; }
-    std::int64_t signed_value = magnitude;
+    int64_t signed_value = magnitude;
     if (negative) { signed_value = -signed_value; }
     if (signed_value < INT32_MIN || signed_value > INT32_MAX) { return false; }
     value = static_cast<int>(signed_value);
     return true;
   }
   bool flag(bool &value) {
-    std::uint32_t raw = 0;
+    uint32_t raw = 0;
     if (!number(raw) || raw > 1) { return false; }
     value = raw != 0;
     return true;
@@ -122,7 +126,7 @@ class Reader {
 // REQUIRES: line has room for capacity bytes, including the terminator.
 // EFFECTS: Write one newline-terminated message. Return zero if it does not fit.
 inline unsigned int format_status(const Status &s, char *line, unsigned int capacity) {
-  const int size = std::snprintf(line, capacity,
+  const int size = snprintf(line, capacity,
       "STATE,1,%lu,%lu,%lu,%lu,%lu,%ld,%d,%d,%lu,%lu,%lu,%lu,%d,%u,%u,%u,%u,%lu,%lu,%c,%d,%d\n",
       static_cast<unsigned long>(s.boot), static_cast<unsigned long>(s.sequence),
       static_cast<unsigned long>(s.uptime_ms), static_cast<unsigned long>(s.in),
@@ -158,7 +162,7 @@ inline bool parse_status(const char *line, Status &result) {
 }
 
 inline unsigned int format_command(const Command &c, char *line, unsigned int capacity) {
-  const int size = std::snprintf(line, capacity, "CMD,1,%lu,%lu,%lu,%c,%lu\n",
+  const int size = snprintf(line, capacity, "CMD,1,%lu,%lu,%lu,%c,%lu\n",
       static_cast<unsigned long>(c.server), static_cast<unsigned long>(c.id),
       static_cast<unsigned long>(c.target_boot), c.action, static_cast<unsigned long>(c.expires_at));
   return size > 0 && static_cast<unsigned int>(size) < capacity ? size : 0;
@@ -177,14 +181,14 @@ inline bool parse_command(const char *line, Command &result) {
 
 // MODIFIES: The acknowledgement fields in status for an accepted reset.
 // EFFECTS: Accept each fresh reset once, even if the server retries it.
-inline bool accept_command(const Command &cmd, Status &status, std::uint32_t now) {
+inline bool accept_command(const Command &cmd, Status &status, uint32_t now) {
   if (!valid_action(cmd.action) || cmd.target_boot != status.boot || cmd.server == 0 || cmd.id == 0) {
     return false;
   }
   // Signed differences keep the comparison valid when millis() wraps.
-  if (static_cast<std::int32_t>(now - cmd.expires_at) >= 0) { return false; }
+  if (static_cast<int32_t>(now - cmd.expires_at) >= 0) { return false; }
   if (cmd.server == status.command_server &&
-      static_cast<std::int32_t>(cmd.id - status.command_id) <= 0) { return false; }
+      static_cast<int32_t>(cmd.id - status.command_id) <= 0) { return false; }
   status.command_server = cmd.server;
   status.command_id = cmd.id;
   status.last_action = cmd.action;
@@ -199,16 +203,16 @@ inline const char *thermal_name(unsigned int status) {
 // Used by both boards so debug mode preserves the integrated status text.
 inline void format_debug(const Status &s, char *text, unsigned int capacity) {
   if (!s.calibrated) {
-    std::snprintf(text, capacity, "[calibration] LiDAR frames=%lu errors=%lu thermal=%s\r\n",
+    snprintf(text, capacity, "[calibration] LiDAR frames=%lu errors=%lu thermal=%s\r\n",
         static_cast<unsigned long>(s.lidar_frames), static_cast<unsigned long>(s.lidar_errors),
         thermal_name(s.thermal_status));
     return;
   }
   char centroid[16] = "--", thermal[16] = "--", error[48] = {};
-  if (s.centroid >= 0) { std::snprintf(centroid, sizeof(centroid), "%d", s.centroid); }
-  if (s.thermal >= 0) { std::snprintf(thermal, sizeof(thermal), "%d", s.thermal); }
-  if (s.thermal_error != 0) { std::snprintf(error, sizeof(error), "    thermalError=%d", s.thermal_error); }
-  std::snprintf(text, capacity,
+  if (s.centroid >= 0) { snprintf(centroid, sizeof(centroid), "%d", s.centroid); }
+  if (s.thermal >= 0) { snprintf(thermal, sizeof(thermal), "%d", s.thermal); }
+  if (s.thermal_error != 0) { snprintf(error, sizeof(error), "    thermalError=%d", s.thermal_error); }
+  snprintf(text, capacity,
       "RUNNING COUNT | IN: %-10luOUT: %-10luCENTROID: %-10sOCCUPANCY: %-10ldTHERMAL: %s"
       "    PENDING: %lu    REJECTED: %lu%s\r\n",
       static_cast<unsigned long>(s.in), static_cast<unsigned long>(s.out), centroid,
@@ -218,16 +222,16 @@ inline void format_debug(const Status &s, char *text, unsigned int capacity) {
 
 inline void format_counts(const Status &s, bool online, char *text, unsigned int capacity) {
   if (!online) {
-    std::snprintf(text, capacity, "IN: --    OUT: --    OCCUPANCY: --\n\n");
+    snprintf(text, capacity, "IN: --    OUT: --    OCCUPANCY: --\n\n");
     return;
   }
-  std::snprintf(text, capacity, "IN: %lu    OUT: %lu    OCCUPANCY: %ld\n\n",
+  snprintf(text, capacity, "IN: %lu    OUT: %lu    OCCUPANCY: %ld\n\n",
       static_cast<unsigned long>(s.in), static_cast<unsigned long>(s.out), static_cast<long>(s.occupancy));
 }
 }
 
 // Start Wi-Fi on a separate task, as in Lab 07.
-bool init_wifi_task(std::uint32_t boot);
+bool init_wifi_task(uint32_t boot);
 // Copy the latest sensor results for the Wi-Fi task without waiting for the network.
 void update_shared_status(const telemetry::Status &status);
 // Take one server command; the sensor loop applies it.
