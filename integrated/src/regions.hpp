@@ -1,15 +1,24 @@
 #pragma once
 
-// REQUIRES: mask and cells each have room for width * height entries.
-//           start is a marked cell in the grid.
-// MODIFIES: Clears this region in mask and writes its indices to cells.
-// EFFECTS: Returns the number of cells connected by edges or corners.
+/*
+ * Both sensors mark cells in a flat array called mask. LiDAR marks objects
+ * above the floor. The camera marks pixels warmer than the empty doorway.
+ * Starting from one true cell, find the whole patch that touches it.
+ *
+ * REQUIRES: mask and cells each have room for width * height entries.
+ *           start is a marked cell in the grid.
+ * MODIFIES: Clears this region in mask and writes its indices to cells.
+ * EFFECTS: Returns the number of cells connected by edges or corners.
+ */
 inline int collect_region(bool mask[], int width, int height, int start, int cells[]) {
   int count = 1;
   cells[0] = start;
   mask[start] = false;
 
-  // Use the result array as a queue. Clear each cell as soon as it is added.
+  /*
+   * Each new neighbor goes at the end of cells, so this loop visits it later.
+   * Clearing its mark right away prevents two neighbors from adding it twice.
+   */
   for (int i = 0; i < count; ++i) {
     const int row = cells[i] / width;
     const int col = cells[i] % width;

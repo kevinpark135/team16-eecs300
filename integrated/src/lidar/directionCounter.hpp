@@ -5,16 +5,24 @@
 #include <algorithm>
 
 namespace lidar {
+using namespace std;
+
+/*
+ * Follow up to two objects. A crossing tells PassageCounter which way an
+ * object went. PassageCounter decides whether to add it to the totals.
+ */
 class Tracker {
  public:
   bool calibrated() const { return frames >= calibration_frames; }
   bool overflow() const { return regions > max_objects; }
-  int count() const { return std::min(regions, max_objects); }
+  int count() const { return min(regions, max_objects); }
   uint32_t last_frame_time() const { return last_frame; }
 
-  // REQUIRES: Both arrays contain one rotated 8x8 frame in row order.
-  // MODIFIES: Learns the floor first, then updates up to two tracks.
-  // EFFECTS: Returns each completed crossing once. PassageCounter validates it.
+  /*
+   * REQUIRES: Both arrays contain one rotated 8x8 frame in row order.
+   * MODIFIES: Learns the floor first, then updates up to two tracks.
+   * EFFECTS: Returns each completed crossing once. PassageCounter validates it.
+   */
   FrameEvents process_frame(const int distances[], const bool valid[], uint32_t now) {
     FrameEvents events;
     last_frame = now;
@@ -30,6 +38,7 @@ class Tracker {
     }
     find_regions(distances, valid);
     if (overflow()) {
+      // With more objects than tracks, choosing just two could mix up their paths.
       for (Track &track : tracks) { track.miss(); }
       return events;
     }
@@ -53,6 +62,10 @@ class Tracker {
   }
 
   void learn_floor(const int distances[], const bool valid[]) {
+    /*
+     * Average each cell separately because the floor can be uneven and some
+     * cells may miss readings during startup.
+     */
     for (int i = 0; i < zone_count; ++i) {
       if (valid[i] && distances[i] >= min_distance_mm) {
         floor_mm[i] += distances[i];
@@ -67,12 +80,19 @@ class Tracker {
   }
 
   bool foreground(int cell, int distance) const {
+    /*
+     * Compare with the same cell in the empty doorway. If too few readings
+     * were usable at startup, fall back to a fixed distance from the sensor.
+     */
     if (distance < min_distance_mm) { return false; }
     if (floor_known(cell)) { return floor_mm[cell] - distance >= min_rise_mm; }
     return distance <= max_distance_mm;
   }
 
-  // Closer cells contribute more to the center of a person.
+  /*
+   * The centroid is the center of a patch. Give closer cells more weight
+   * so a low object at the edge has less effect on the center.
+   */
   Detection centroid(const int cells[], int size, const int distances[]) const {
     double sum_x = 0, sum_y = 0, total = 0;
     for (int i = 0; i < size; ++i) {
@@ -118,11 +138,15 @@ class Tracker {
       regions = 1;
     }
     if (regions == 2 && objects[1].cells > objects[0].cells) {
-      std::swap(objects[0], objects[1]);
+      swap(objects[0], objects[1]);
     }
   }
 
-  // Return squared prediction error, or -1 if neither position is close enough.
+  /*
+   * Estimate where the object should be using its last speed and direction.
+   * A match can be near that estimate or near the last sighting if it stopped.
+   * Smaller scores are better. A score of -1 rules out the match.
+   */
   float match_cost(const Track &track, const Detection &pos, uint32_t now) const {
     if (!track.active()) { return -1; }
     const float elapsed = now - track.last_seen;
@@ -136,9 +160,11 @@ class Tracker {
     return -1;
   }
 
-  // MODIFIES: match holds the chosen detection for each track, or -1 for a miss.
-  // EFFECTS: Maximize matches, then minimize prediction error. Return true
-  //          if both tracks could explain a single observation.
+  /*
+   * MODIFIES: match holds the chosen detection for each track, or -1 for a miss.
+   * EFFECTS: Maximize matches, then minimize prediction error. Return true
+   *          if both tracks could explain a single observation.
+   */
   bool match_tracks(uint32_t now, int match[]) const {
     float costs[max_objects][max_objects];
     for (int i = 0; i < max_objects; ++i) {
@@ -148,6 +174,10 @@ class Tracker {
     }
     int best_count = -1;
     float best_cost = 0;
+    /*
+     * Try each choice for track 0 (a) and track 1 (b). A detection can
+     * belong to only one track, but both tracks can miss at the same time.
+     */
     for (int a = -1; a < regions; ++a) {
       const float cost_a = a < 0 ? 0 : costs[0][a];
       if (cost_a < 0) { continue; }
@@ -175,6 +205,7 @@ class Tracker {
       if (match[i] < 0) { tracks[i].miss(); }
       else { observe(tracks[i], objects[match[i]], now, ambiguous, events); }
     }
+    // Give unmatched detections a new ID only if a track slot is free.
     for (int i = 0; i < regions; ++i) {
       if (i == match[0] || i == match[1]) { continue; }
       for (Track &track : tracks) {
@@ -187,8 +218,11 @@ class Tracker {
     }
   }
 
-  // An uninterrupted A-middle-B or B-middle-A path can support weak heat evidence.
-  // An ambiguous observation can give direction but cannot prove a full path.
+  /*
+   * Seeing A then B gives a direction. Seeing A, the middle, and B without
+   * a gap also proves a full path. The same rule applies in reverse.
+   * If two tracks could match one patch, we lose that proof.
+   */
   void observe(Track &track, const Detection &pos, uint32_t now,
                bool ambiguous, FrameEvents &events) {
     track.move_to(pos, now);
@@ -203,6 +237,7 @@ class Tracker {
     }
     const bool crossed = track.start != Zone::Unknown && track.start != zone;
     const bool full_path = track.path == Path::ThroughMiddle;
+    // A track that used a two-cell patch needs a full path and a camera check.
     if (crossed && (!track.needs_heat || full_path)) {
       const Direction direction = zone == Zone::B ? Direction::Enter : Direction::Exit;
       events.crossings[events.count++] = {next_sequence++, track.id, direction,

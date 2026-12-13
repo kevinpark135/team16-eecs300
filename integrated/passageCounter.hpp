@@ -4,15 +4,20 @@
 #include "systemConfig.hpp"
 
 namespace passage {
-// LiDAR supplies direction. Thermal counts can confirm a crossing, never create one.
+/*
+ * integrated.ino calls lidar_frame() and thermal_frame() as readings arrive.
+ * Only LiDAR can start a crossing. The camera helps decide which ones to count.
+ */
 class PassageCounter {
  public:
   unsigned long entries() const { return in_count; }
   unsigned long exits() const { return out_count; }
   unsigned long rejected() const { return rejects; }
+  // Keep this signed so the display can show more exits than entries.
   long occupancy() const {
     return settings::initial_occupancy + static_cast<long>(in_count) - static_cast<long>(out_count);
   }
+  // PENDING counts groups waiting for a decision. A group can hold several trips.
   int pending() const {
     int count = 0;
     for (const Group &group : groups) {
@@ -28,14 +33,21 @@ class PassageCounter {
     for (Evidence &item : evidence) { item = Evidence{}; }
   }
 
+  /*
+   * Zero means the camera saw no warm spots. We display -1 as "--" when
+   * readings are too old, missing, or still changing.
+   */
   int thermal_count(uint32_t now) const {
     if (!thermal_fresh(now) || repeats < settings::stable_frames) { return -1; }
     return blobs;
   }
 
-  // REQUIRES: count is the current blob count, or -1 for unusable data.
-  // EFFECTS: Remember stable positive counts even if the doorway later clears.
+  /*
+   * REQUIRES: count is the current blob count, or -1 for unusable data.
+   * EFFECTS: Remember stable positive counts even if the doorway later clears.
+   */
   void thermal_frame(int count, uint32_t now) {
+    // Start over if the last reading is too old or the count has changed.
     if (!thermal_fresh(now) || count != blobs) { repeats = 0; }
     thermal_at = now;
     blobs = count;
@@ -46,8 +58,10 @@ class PassageCounter {
     }
   }
 
-  // REQUIRES: events come from one LiDAR frame, in sequence order.
-  // EFFECTS: Check small targets immediately and queue normal crossings.
+  /*
+   * REQUIRES: events come from one LiDAR frame, in sequence order.
+   * EFFECTS: Check small targets immediately and queue normal crossings.
+   */
   void lidar_frame(const lidar::FrameEvents &events, bool valid, uint32_t now) {
     lidar_at = now;
     lidar_valid = valid;
@@ -55,6 +69,7 @@ class PassageCounter {
     for (int i = 0; i < events.count && i < lidar::max_objects; ++i) {
       const lidar::Crossing &event = events.crossings[i];
       if (event.direction == lidar::Direction::None || event.track_id == 0) { continue; }
+      // Skip a crossing we already handled, even if the totals were just reset.
       if (has_sequence && static_cast<int32_t>(event.sequence - last_sequence) <= 0) {
         continue;
       }
@@ -65,8 +80,12 @@ class PassageCounter {
     }
   }
 
-  // EFFECTS: After the grouping interval, heat can confirm all crossings.
-  //          At the deadline only uninterrupted paths can still count.
+  /*
+   * EFFECTS: Give nearby crossings time to join a group, then check the camera.
+   * For example, two tracks need a recent stable count of two warm spots.
+   * At the deadline, both sensors still need usable readings, but only trips
+   * seen from one end through the middle to the other end can count.
+   */
   void update(uint32_t now) {
     const bool lidar_ok = lidar_valid && now - lidar_at <= settings::lidar_fresh_ms;
     const bool thermal_ok = thermal_fresh(now) && blobs <= lidar::max_objects;
@@ -76,6 +95,7 @@ class PassageCounter {
 
       const bool valid = lidar_ok && thermal_ok && !group.conflict;
       if (age < settings::window_ms) {
+        // Leave the group in place if the next image could help.
         if (!valid || !confirmed(group.people, now)) { continue; }
         in_count += group.in;
         out_count += group.out;
@@ -86,6 +106,7 @@ class PassageCounter {
       } else {
         ++rejects;
       }
+      // Free this slot so the next update cannot count these trips again.
       group = Group{};
     }
   }
@@ -101,12 +122,12 @@ class PassageCounter {
   };
 
   struct Group {
-    bool conflict = false;
+    bool conflict = false; // More distinct track IDs than we can check.
     uint32_t start = 0;
     uint32_t ids[lidar::max_objects] = {};
     int people = 0; // An empty slot has no track IDs.
     int in = 0, out = 0;
-    int full_in = 0, full_out = 0;
+    int full_in = 0, full_out = 0; // Only the trips with a full path.
 
     // A return trip adds a crossing, but the same person needs only one blob.
     void record_id(uint32_t id) {
@@ -132,7 +153,11 @@ class PassageCounter {
     return blobs >= 0 && now - thermal_at <= settings::thermal_fresh_ms;
   }
 
-  // A two-cell target needs one stable blob observed after its departure.
+  /*
+   * A two-cell target gets one immediate check. The camera must have seen
+   * one stable warm spot since the start of this trip. It may have gone
+   * back to zero by the time the object reaches the other side.
+   */
   void check_small(const lidar::Crossing &event, uint32_t now) {
     const Evidence &one = evidence[0];
     const bool after_departure = static_cast<int32_t>(one.time - event.departure_at) >= 0;
@@ -146,7 +171,10 @@ class PassageCounter {
     }
   }
 
-  // Called before the deadline, so fresh evidence is already inside the window.
+  /*
+   * The camera can see someone just before LiDAR reports a crossing.
+   * Check recent stable counts, including those from before the group started.
+   */
   bool confirmed(int people, uint32_t now) const {
     if (repeats < settings::stable_frames) { return false; }
     for (int count = people; count <= lidar::max_objects; ++count) {

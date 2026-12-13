@@ -7,6 +7,8 @@
 #include <vector>
 
 namespace thermal {
+using namespace std;
+
 const int width = 32;
 const int height = 24;
 const int pixel_count = width * height;
@@ -19,28 +21,39 @@ const uint32_t stale_ms = 2000;
 // The order is part of the wireless status message.
 enum class Status { Waiting, Calibrating, Ready, Degraded, Invalid, Stale };
 
+/*
+ * A blob is a patch of warm pixels that touch along an edge or a corner.
+ * Count them in this image. LiDAR handles movement between images.
+ */
 class BlobDetector {
  public:
   Status status() const { return state; }
 
-  // REQUIRES: One complete 32x24 frame in degrees Celsius, in row order.
-  // MODIFIES: Learns a fixed background during the first 20 frames.
-  // EFFECTS: Returns this frame's blob count, or -1 if it cannot verify a passage.
+  /*
+   * REQUIRES: One complete 32x24 frame in degrees Celsius, in row order.
+   * MODIFIES: Learns a fixed background during the first 20 frames.
+   * EFFECTS: Returns this frame's blob count, or -1 if it cannot verify a passage.
+   */
   int process_frame(const float temp[]) {
     if (frames < calibration_frames) {
       calibrate(temp);
       return -1;
     }
 
+    /*
+     * A pixel must be warm enough on its own and warmer than the same
+     * spot in the empty doorway. This filters out objects that stay warm.
+     */
     bool warm[pixel_count];
     int valid = 0;
     for (int i = 0; i < pixel_count; ++i) {
-      if (!std::isfinite(temp[i]) || !std::isfinite(background[i])) { continue; }
+      if (!isfinite(temp[i]) || !isfinite(background[i])) { continue; }
       ++valid;
       const double rise = static_cast<double>(temp[i]) - background[i];
       warm[i] = temp[i] >= min_temp_c && rise >= min_rise_c;
     }
     if (valid < pixel_count) {
+      // Even one missing pixel could break a patch into two pieces.
       state = valid == 0 ? Status::Invalid : Status::Degraded;
       return -1;
     }
@@ -52,7 +65,7 @@ class BlobDetector {
  private:
   Status state = Status::Waiting;
   int frames = 0;
-  std::vector<float> samples[calibration_frames];
+  vector<float> samples[calibration_frames];
   float background[pixel_count] = {};
 
   // Store one frame at a time so calibration only needs 20 temporary buffers.
@@ -60,7 +73,7 @@ class BlobDetector {
     samples[frames].assign(temp, temp + pixel_count);
     state = Status::Invalid;
     for (float value : samples[frames]) {
-      if (std::isfinite(value)) {
+      if (isfinite(value)) {
         state = Status::Calibrating;
         break;
       }
@@ -71,7 +84,8 @@ class BlobDetector {
     for (int i = 0; i < pixel_count; ++i) {
       background[i] = median_temperature(i);
     }
-    for (std::vector<float> &frame : samples) {
+    // Once the background is ready, release the startup images to save RAM.
+    for (vector<float> &frame : samples) {
       frame.clear();
       frame.shrink_to_fit();
     }
@@ -81,13 +95,17 @@ class BlobDetector {
   float median_temperature(int pixel) const {
     float values[calibration_frames];
     int count = 0;
-    for (const std::vector<float> &frame : samples) {
-      if (std::isfinite(frame[pixel])) {
+    for (const vector<float> &frame : samples) {
+      if (isfinite(frame[pixel])) {
         values[count++] = frame[pixel];
       }
     }
     if (count * 2 < calibration_frames) { return NAN; }
-    std::sort(values, values + count);
+    /*
+     * Use the middle reading so a single hot frame has little effect.
+     * For an even number of readings, average the two in the middle.
+     */
+    sort(values, values + count);
     const double low = values[(count - 1) / 2];
     const double high = values[count / 2];
     return static_cast<float>((low + high) / 2.0);
@@ -102,6 +120,7 @@ class BlobDetector {
       const int size = collect_region(warm, width, height, i, pixels);
       if (size < min_area) { continue; }
       ++blobs;
+      // A large patch can count as two if a cool strip separates two warm areas.
       if (size < 2 * min_area) { continue; }
       if (can_split(pixels, size, temp, true) || can_split(pixels, size, temp, false)) {
         ++blobs;
@@ -119,12 +138,15 @@ class BlobDetector {
     return best;
   }
 
-  // Two people can touch in the image. Look for a cooler strip between two peaks.
-  // REQUIRES: pixels lists one connected region containing at least 2 * min_area cells.
+  /*
+   * Two people can touch in the image. Look for a cooler strip between two peaks.
+   * REQUIRES: pixels lists one connected region containing at least 2 * min_area cells.
+   */
   bool can_split(const int pixels[], int size, const float temp[], bool columns) const {
     const int length = columns ? width : height;
     const int min_separation = 4;
     const double min_depth_c = 2.0;
+    // For each column (or row), find the average rise above the background.
     int area[width] = {};
     double rise[width] = {};
     for (int i = 0; i < size; ++i) {
@@ -137,6 +159,10 @@ class BlobDetector {
       if (area[i] > 0) { rise[i] /= area[i]; }
     }
 
+    /*
+     * Try each strip as the gap. Each side needs enough pixels to count
+     * on its own, even after leaving out the pixels in the gap.
+     */
     int before = 0;
     for (int gap = 1; gap + 1 < length; ++gap) {
       before += area[gap - 1];
@@ -145,7 +171,7 @@ class BlobDetector {
       const int left = peak(area, rise, 0, gap, 1);
       const int right = peak(area, rise, length - 1, gap, -1);
       if (left < 0 || right < 0 || right - left < min_separation) { continue; }
-      const double depth = std::min(rise[left], rise[right]) - rise[gap];
+      const double depth = min(rise[left], rise[right]) - rise[gap];
       if (depth >= min_depth_c) { return true; }
     }
     return false;

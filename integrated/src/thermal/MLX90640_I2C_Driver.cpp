@@ -17,6 +17,8 @@
 #include <cstddef>
 #include "MLX90640_I2C_Driver.h"
 
+using namespace std;
+
 namespace {
 const unsigned int status_register = 0x8000;
 const unsigned int read_bytes = 32;
@@ -33,19 +35,23 @@ int MLX90640_I2CRead(uint8_t device_address, unsigned int start_address,
   if (word_count > 0 && data == nullptr) {
     return -1;
   }
+  /*
+   * The camera counts addresses in two-byte words. Wire counts bytes,
+   * so each 32-byte read advances the camera address by 16 words.
+   */
   unsigned int words_read = 0;
   while (words_read < word_count) {
     unsigned int chunk_words = word_count - words_read;
     if (chunk_words > read_bytes / 2) {
       chunk_words = read_bytes / 2;
     }
-    const std::size_t chunk_bytes = chunk_words * 2;
+    const size_t chunk_bytes = chunk_words * 2;
     Wire.beginTransmission(device_address);
     write_word(static_cast<uint16_t>(start_address));
     if (Wire.endTransmission(false) != 0) {
       return -1;
     }
-    const std::size_t received = Wire.requestFrom(device_address, chunk_bytes);
+    const size_t received = Wire.requestFrom(device_address, chunk_bytes);
     if (received != chunk_bytes || Wire.available() < static_cast<int>(chunk_bytes)) {
       return -3;
     }

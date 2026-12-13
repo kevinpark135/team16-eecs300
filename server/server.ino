@@ -3,11 +3,18 @@
 #include <esp_system.h>
 #include "../integrated/src/wireless/WirelessCommunication.h"
 
+using namespace std;
+
+/*
+ * This ESP32 hosts the Wi-Fi network and displays the sensor's latest totals.
+ * Replacing the whole status keeps a repeated message from adding people twice.
+ */
 class ServerState {
  public:
   const telemetry::Status &latest() const { return status; }
 
   bool online(uint32_t now) const {
+    // A connection can stay open after updates stop. Check the last new message.
     return status.boot != 0 && now - received_at <= wireless_config::stale_ms;
   }
 
@@ -15,8 +22,10 @@ class ServerState {
     return online(now) && reset != Reset::Rebooting;
   }
 
-  // REQUIRES: next passed parse_status, including its nonzero boot ID.
-  // EFFECTS: Replace the snapshot only when fresh. A new boot ends any old reset.
+  /*
+   * REQUIRES: next passed parse_status, including its nonzero boot ID.
+   * EFFECTS: Replace the snapshot only when fresh. A new boot ends any old reset.
+   */
   void accept(const telemetry::Status &next, uint32_t now) {
     if (next.boot != status.boot) {
       reset = Reset::Idle;
@@ -25,6 +34,10 @@ class ServerState {
     }
     status = next;
     received_at = now;
+    /*
+     * The sensor includes its last accepted command in each status.
+     * After a hard reset, hide the old counts while waiting for the new boot ID.
+     */
     if (reset == Reset::Pending && status.command_server == command.server &&
         status.command_id == command.id && status.last_action == command.action) {
       reset = command.action == 'R' ? Reset::Rebooting : Reset::Idle;
@@ -33,6 +46,10 @@ class ServerState {
 
   bool request(char action, uint32_t server, uint32_t id, uint32_t now) {
     if (!telemetry::valid_action(action) || !online(now) || reset != Reset::Idle) { return false; }
+    /*
+     * The boards started at different times. The sensor checks the deadline
+     * on its clock, while this server uses command_at to stop retrying.
+     */
     command = {server, id, status.boot, action, status.uptime_ms + wireless_config::command_timeout_ms};
     command_at = now;
     reset = Reset::Pending;
@@ -65,6 +82,7 @@ uint32_t server_boot = 0;
 uint32_t last_display = 0, last_retry = 0;
 
 void read_commands() {
+  // d and D change this display. r and R need a reply from the sensor.
   static uint32_t next_id = 0;
   while (Serial.available() > 0) {
     const char key = static_cast<char>(Serial.read());
@@ -83,6 +101,10 @@ void read_commands() {
 }
 
 void receive_status() {
+  /*
+   * A line can arrive over several calls to loop(). Keep the partial line
+   * until we see a newline or a new client connects.
+   */
   static telemetry::LineBuffer input;
   static uint32_t connected_at = 0;
   if (!client.connected()) {
@@ -92,13 +114,14 @@ void receive_status() {
     connected_at = millis();
     if (client) { client.setNoDelay(true); }
   }
+  // Leave time for serial input and the display even if data keeps arriving.
   const unsigned int limit = telemetry::line_capacity * 2;
   for (unsigned int i = 0; i < limit && client.available(); ++i) {
     if (!input.push(static_cast<char>(client.read()))) { continue; }
     telemetry::Status status;
     if (telemetry::parse_status(input.line(), status)) { state.accept(status, millis()); }
   }
-  // A silent or malformed connection must not prevent a later reconnect.
+  // Give a new client time to send its first update, then close a silent connection.
   const uint32_t now = millis();
   if (client.connected() && now - connected_at > wireless_config::stale_ms && !state.online(now)) {
     client.stop();
@@ -150,6 +173,7 @@ void setup() {
 }
 
 void loop() {
+  // Read replies first so a reset that just succeeded will not be sent again.
   receive_status();
   read_commands();
   send_command();

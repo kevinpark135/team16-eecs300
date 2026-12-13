@@ -5,18 +5,26 @@
 #include <freertos/queue.h>
 #include <freertos/task.h>
 
+using namespace std;
+
 namespace {
-// The sensor loop and Wi-Fi task exchange copies through these two queues.
+/*
+ * FreeRTOS runs network_task alongside the sensor loop. Each queue passes
+ * a copy so the two tasks can work at different speeds.
+ * Status goes from the sensor loop to Wi-Fi. Reset commands go the other way.
+ */
 QueueHandle_t status_queue = nullptr;
 QueueHandle_t command_queue = nullptr;
 uint32_t sensor_boot = 0;
 
 void send_status(WiFiClient &client) {
   telemetry::Status status;
+  // Peek leaves the latest totals available if we need to send them again.
   if (xQueuePeek(status_queue, &status, 0) != pdTRUE) { return; }
   status.rssi = WiFi.RSSI();
   char line[telemetry::line_capacity];
   const unsigned int size = telemetry::format_status(status, line, sizeof(line));
+  // If only part of a line went out, reconnect before sending another line.
   if (size == 0 || client.print(line) != size) { client.stop(); }
 }
 
@@ -47,6 +55,10 @@ void network_task(void *) {
 
   while (true) {
     const uint32_t now = millis();
+    /*
+     * First join the server's Wi-Fi network. Then open a TCP connection
+     * to exchange lines of text. Either connection can drop and need a retry.
+     */
     if (WiFi.status() != WL_CONNECTED) {
       client.stop();
       input.reset();
@@ -60,6 +72,7 @@ void network_task(void *) {
       last_connect = now;
       if (client.connect(server_address, wireless_config::port, connect_timeout_ms)) {
         client.setNoDelay(true);
+        // Send the first update immediately after connecting.
         last_send = now - wireless_config::send_ms;
       }
     }
@@ -78,11 +91,13 @@ void network_task(void *) {
 
 bool init_wifi_task(uint32_t boot) {
   sensor_boot = boot;
+  // Each new status replaces the old one. Commands wait in arrival order.
   status_queue = xQueueCreate(1, sizeof(telemetry::Status));
   command_queue = xQueueCreate(4, sizeof(telemetry::Command));
 #if CONFIG_FREERTOS_UNICORE
   const int network_core = 0;
 #else
+  // On a two-core ESP32, put Wi-Fi on the core opposite Arduino's loop().
   const int network_core = 1 - ARDUINO_RUNNING_CORE;
 #endif
   if (status_queue && command_queue &&

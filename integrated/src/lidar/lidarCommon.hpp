@@ -24,6 +24,7 @@ inline bool probe(uint8_t address) {
 }
 
 inline bool begin_sensor(SparkFun_VL53L5CX &sensor) {
+  // LPn controls the LiDAR's I2C connection. Bring it back up before probing.
   pinMode(lpn_pin, OUTPUT);
   digitalWrite(lpn_pin, LOW);
   delay(200);
@@ -35,6 +36,10 @@ inline bool begin_sensor(SparkFun_VL53L5CX &sensor) {
   const bool at_default = probe(default_address);
   const bool at_assigned = probe(assigned_address);
   Serial.println();
+  /*
+   * With one LiDAR, exactly one address should answer. Equal results mean
+   * either both addresses answered or neither did.
+   */
   if (at_default == at_assigned) {
     Serial.println("Expected one LiDAR response at 0x29 or 0x32");
     return false;
@@ -51,7 +56,10 @@ inline bool begin_sensor(SparkFun_VL53L5CX &sensor) {
          sensor.startRanging();
 }
 
-// Apply the same distance cutoff to the display and the detector.
+/*
+ * A distance alone can be misleading. Check that the sensor found a target
+ * and reported one of the two status codes we accept for that reading.
+ */
 inline bool valid_reading(const VL53L5CX_ResultsData &data, int zone) {
   const int status = data.target_status[zone];
   return data.nb_target_detected[zone] > 0 &&
@@ -64,6 +72,7 @@ struct Frame {
   bool valid[zone_count] = {};
 
   void update(const VL53L5CX_ResultsData &data) {
+    // cell is the position on the printed grid. zone is the sensor's index.
     for (int row = 0; row < grid_size; ++row) {
       for (int col = 0; col < grid_size; ++col) {
         const int cell = row * grid_size + col;

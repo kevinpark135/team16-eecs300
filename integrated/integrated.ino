@@ -9,6 +9,12 @@
 #include "src/wireless/WirelessCommunication.h"
 #include "systemConfig.hpp"
 
+using namespace std;
+
+/*
+ * The sensor ESP32 does the counting. These objects keep what they learn
+ * between calls to loop(), including the empty doorway and any moving objects.
+ */
 SparkFun_VL53L5CX sensor;
 lidar::Frame grid;
 lidar::Tracker tracker;
@@ -23,6 +29,7 @@ bool rebooting = false;
 uint32_t reboot_at = 0;
 
 void read_lidar() {
+  // We check more often than the sensor takes a new reading.
   if (!sensor.isDataReady()) {
     if (sensor.lastError.lastErrorCode != SF_VL53L5CX_ERROR_TYPE::NO_ERROR) {
       ++status.lidar_errors;
@@ -35,10 +42,12 @@ void read_lidar() {
     return;
   }
 
+  // Rotate the 8x8 grid once so the tracker and Serial Monitor agree on direction.
   grid.update(data);
   ++status.lidar_frames;
   const uint32_t now = millis();
   const lidar::FrameEvents events = tracker.process_frame(grid.distances, grid.valid, now);
+  // Even a frame with no crossings tells the counter the LiDAR is still reporting.
   people.lidar_frame(events, tracker.calibrated() && !tracker.overflow(), now);
 }
 
@@ -47,9 +56,11 @@ void read_thermal() {
   const uint32_t now = millis();
   if (now - last_poll < settings::thermal_poll_ms) { return; }
   last_poll = now;
+  // A camera image arrives in two parts. While we wait, loop() can read LiDAR.
   const int result = camera.poll(now);
   if (result == 0) { return; }
   if (result < 0) {
+    // A failed read is different from a good image with zero warm spots.
     status.thermal_error = result;
     people.thermal_frame(-1, millis());
     return;
@@ -60,6 +71,10 @@ void read_thermal() {
   people.thermal_frame(blobs, last_thermal_frame);
 }
 
+/*
+ * Each number is a distance in mm. X marks a bad reading in one cell.
+ * A grid of dashes means the whole frame is too old to use.
+ */
 void print_grid() {
   Serial.println();
   for (int row = 0; row < lidar::grid_size; ++row) {
@@ -91,7 +106,10 @@ void update_status(uint32_t now) {
   status.thermal_status = static_cast<uint32_t>(state);
 }
 
-// Publish setup changes and command acknowledgements immediately.
+/*
+ * A forced update puts setup changes and reset replies in the Wi-Fi queue
+ * right away. The Wi-Fi task sends the latest copy on its own schedule.
+ */
 void report_status(bool force = false) {
   static uint32_t last_log = 0;
   static uint32_t last_publish = 0;
@@ -120,6 +138,7 @@ void apply_command(char command) {
     people.reset_counts();
     Serial.println("[reset] IN=0 OUT=0 OCCUPANCY=0; pending decisions cleared");
   } else if (command == 'R' && !rebooting) {
+    // Give Wi-Fi time to tell the server we received the reset before restarting.
     rebooting = true;
     reboot_at = millis();
     Serial.println("[reset] Hard reset requested; restarting sensor ESP32.");
@@ -130,6 +149,10 @@ void apply_command(char command) {
 }
 
 void read_commands() {
+  /*
+   * Both boards can request a reset. The grid toggle is local to this
+   * Serial Monitor because the server only receives a summary.
+   */
   while (Serial.available() > 0) {
     const char key = static_cast<char>(Serial.read());
     if (telemetry::valid_action(key) || key == 'g') { apply_command(key); }
@@ -142,7 +165,10 @@ void read_commands() {
   }
 }
 
-// EFFECTS: Starts the shared bus and sensors. Returns the failed setup stage or zero.
+/*
+ * Both sensors use the same two I2C wires. Start the bus once, then each sensor.
+ * EFFECTS: Return 0 on success, -1 for I2C, -2 for LiDAR, or -3 for thermal.
+ */
 int start_sensors() {
   const int buffer_bytes = 128;
   if (Wire.setBufferSize(buffer_bytes) != buffer_bytes ||
@@ -170,6 +196,7 @@ int start_sensors() {
 void setup() {
   Serial.setTxBufferSize(2048);
   Serial.begin(115200);
+  // A new ID lets the server recognize a restart even when the counts are zero.
   status.boot = esp_random();
   if (status.boot == 0) { status.boot = 1; }
   if (!init_wifi_task(status.boot)) { Serial.println("[wireless] Could not start communication task."); }
@@ -194,7 +221,10 @@ void loop() {
     ESP.restart();
   }
   if (status.ready) {
-    // Resolve expired groups before new evidence arrives, then check the new frames.
+    /*
+     * Finish old crossings before reading new data. Check again afterward
+     * so a new camera image can confirm a crossing during this same loop.
+     */
     people.update(millis());
     read_lidar();
     read_thermal();

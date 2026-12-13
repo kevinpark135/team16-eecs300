@@ -19,9 +19,11 @@
 
 #include <stdint.h>
 
-// REQUIRES: data has room for word_count words; addresses are sensor word addresses.
-// MODIFIES: data and Wire.
-// EFFECTS: Returns 0 on success, -1 on a bus error, or -3 on a short read.
+/*
+ * REQUIRES: data has room for word_count words; addresses are sensor word addresses.
+ * MODIFIES: data and Wire.
+ * EFFECTS: Returns 0 on success, -1 on a bus error, or -3 on a short read.
+ */
 int MLX90640_I2CRead(uint8_t device_address, unsigned int start_address,
                      unsigned int word_count, uint16_t *data);
 // EFFECTS: Returns 0 on success, or -1/-2/-3 for bus/readback/read errors.

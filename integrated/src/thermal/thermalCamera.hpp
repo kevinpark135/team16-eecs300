@@ -3,12 +3,20 @@
 #include "MLX90640_API.h"
 #include <stdint.h>
 
+/*
+ * The camera sends half an image at a time. Keep the first half here
+ * so the sketch can do other work while it waits for the second half.
+ */
 class ThermalCamera {
  public:
   // REQUIRES: The sketch has started the shared Wire bus.
   int begin();
   // EFFECTS: Returns 1 for a complete frame, 0 if pending, or a negative error.
   int poll(uint32_t now);
+  /*
+   * Read these 32x24 temperatures in Celsius after poll() returns 1.
+   * The next image reuses the same array, so process it before polling again.
+   */
   const float *temperatures() const { return temp; }
 
  private:

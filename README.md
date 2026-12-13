@@ -75,11 +75,26 @@ team16-eecs300/
     └── server.ino
 ```
 
-## Main file roles
+## How the code works together
 
-The sensor ESP32 combines LiDAR crossing directions with thermal evidence to
-update the counts. It sends those counts to the server ESP32, which displays
-them and sends reset commands back. Both sketches use the same wireless header.
+Start at `loop()` in `integrated.ino` and follow one person through the doorway.
+
+1. `read_lidar()` uses `lidarCommon.hpp` to put distances in an 8x8 grid.
+   `directionCounter.hpp` follows the person's position across the grid.
+   Moving from the top of the grid (A) to the bottom (B) gives an IN
+   crossing. The reverse gives OUT.
+2. `read_thermal()` gets a complete image from `thermalCamera.cpp`.
+   `blobDetector.hpp` counts warm patches in the image. Both detectors use
+   `collect_region()` in `regions.hpp` to group neighboring cells.
+3. `PassageCounter` in `passageCounter.hpp` checks the crossing against recent
+   camera counts. When it accepts one IN crossing, IN and OCCUPANCY each
+   go up by one. The timing rules are in `systemConfig.hpp`.
+4. `report_status()` passes the totals to `WirelessCommunication.cpp`, which
+   sends them to `server.ino` over Wi-Fi. Reset commands travel back to
+   `integrated.ino`. Both boards use `WirelessCommunication.h` to read and
+   write these messages.
+
+## Main file roles
 
 | File | Role |
 | --- | --- |
