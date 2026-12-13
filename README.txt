@@ -1,7 +1,7 @@
 Room Occupancy Tracker
 ==============================
 
-Setup and use
+Setup and Use
 -------------
 
 Keep integrated/ and server/ side by side. Install Arduino IDE and the
@@ -9,24 +9,29 @@ esp32 by Espressif Systems board package. Both sketches were built with
 version 3.3.12 and the ESP32 Dev Module board selection. The sensor
 libraries are included under integrated/src/.
 
-Wiring the sensor ESP32
------------------------
+Wiring the Sensor ESP32
+~~~~~~~~~~~~~~~~~~~~~~~
 
-Use the Right LiDAR header. Mount the PCB with the components facing the floor
-and the ESP32 antenna pointing toward the IN side of the doorway.
+Connect one VL53L7CX LiDAR sensor on an ST SATEL-VL53L7 board and one
+MLX90640 thermal camera to the ESP32 running integrated.ino. Both sensors
+share the same I²C data (SDA) and clock (SCL) pins.
 
-Signal                           ESP32 connection
--------------------------------  ----------------
-LiDAR SDA and MLX90640 SDA        GPIO21
-LiDAR SCL and MLX90640 SCL        GPIO22
-LiDAR LPn (Right LiDAR header)    GPIO19
-Both sensor grounds              GND
+VL53L7CX Pin  MLX90640 Pin  Sensor ESP32 Pin
+------------  ------------  ----------------
+SDA           SDA           GPIO21
+SCL           SCL           GPIO22
+LPn           —             GPIO19
+GND           GND           GND
+
+On our PCB, the Right LiDAR connector routes LPn to GPIO19. Mount the PCB
+with the components facing the floor and the ESP32 antenna pointing toward
+the IN side of the doorway.
 
 Power each sensor according to its module's supply rating. The server ESP32
 requires power and a serial connection for the display and commands.
 
-Uploading and running
----------------------
+Uploading and Running
+~~~~~~~~~~~~~~~~~~~~~
 
 1. Open server/server.ino, select the server ESP32's port, and upload it.
 2. Open integrated/integrated.ino, select the sensor ESP32's port, and upload
@@ -44,7 +49,7 @@ R                Reboot the sensor ESP32 and recalibrate
 
 On the sensor's own Serial Monitor, g toggles the LiDAR grid.
 
-Directory structure
+Directory Structure
 -------------------
 
 team16-eecs300/
@@ -78,63 +83,73 @@ team16-eecs300/
 └── server/                         # Display ESP32 sketch
     └── server.ino
 
-How the code works together
----------------------------
+Understanding the Code
+----------------------
 
-Start at loop() in integrated.ino and follow one person through the doorway.
+Suggested Reading Order
+~~~~~~~~~~~~~~~~~~~~~~~
 
-1. read_lidar() uses lidarCommon.hpp to put distances in an 8x8 grid.
-   directionCounter.hpp follows the person's position across the grid.
-   Moving from the top of the grid (A) to the bottom (B) gives an IN
-   crossing. The reverse gives OUT.
-2. read_thermal() gets a complete image from thermalCamera.cpp.
-   blobDetector.hpp counts warm patches in the image. Both detectors use
-   collect_region() in regions.hpp to group neighboring cells.
-3. PassageCounter in passageCounter.hpp checks the crossing against recent
-   camera counts. When it accepts one IN crossing, IN and OCCUPANCY each
-   go up by one. The timing rules are in systemConfig.hpp.
-4. report_status() passes the totals to WirelessCommunication.cpp, which
-   sends them to server.ino over Wi-Fi. Reset commands travel back to
-   integrated.ino. Both boards use WirelessCommunication.h to read and
-   write these messages.
+Follow one person entering the room, from the first sensor reading to the
+count on the server's Serial Monitor.
 
-Main file roles
----------------
+1. Start with integrated.ino. Skim setup() to see how the sensors start. Then
+   read loop() to see when the ESP32 reads each sensor, updates the count, and
+   sends the result.
+2. Find the direction of travel. Follow read_lidar() into lidarCommon.hpp,
+   which puts distances in an 8x8 grid. In directionCounter.hpp,
+   process_frame() tracks movement across the grid. Moving from the top (A) to
+   the bottom (B) signals IN. The reverse signals OUT.
+3. Check what the camera sees. Follow read_thermal() into thermalCamera.cpp,
+   which combines two parts into one image. Then read blobDetector.hpp to see
+   how it counts warm patches. Both detectors use collect_region() in
+   regions.hpp to group neighboring cells.
+4. See when a crossing counts. In passageCounter.hpp, read lidar_frame() and
+   thermal_frame() before update(). The counter checks crossings against
+   recent warm patch counts. In loop(), the first people.update() checks
+   pending crossings. The second lets a new camera image confirm a crossing
+   right away. One accepted entry increases both IN and OCCUPANCY by one.
+   See systemConfig.hpp for the timing rules.
+5. Follow the count to the display. Return to report_status() in
+   integrated.ino. WirelessCommunication.cpp sends the totals over Wi-Fi to
+   server.ino, which prints them. Reset commands travel back to
+   integrated.ino. WirelessCommunication.h defines the messages both
+   boards use.
 
-File
-----
-integrated.ino
-  Initializes and reads both sensors, runs the counter, and publishes status.
-passageCounter.hpp
-  Validates LiDAR crossings using thermal evidence and maintains IN, OUT, and
-  OCCUPANCY.
-systemConfig.hpp
-  Defines sensor polling, passage timing, and starting occupancy.
-regions.hpp
-  Groups neighboring cells in either sensor grid.
-lidarCommon.hpp
-  Configures the LiDAR and checks ranging data.
-directionSettings.hpp and counterTypes.hpp
-  Define grid orientation, detection settings, and tracking data.
-directionCounter.hpp
-  Tracks LiDAR centroids and reports crossing directions.
-thermalCamera.cpp and thermalCamera.hpp
-  Read thermal subpages and assemble temperature frames.
-blobDetector.hpp
-  Calibrates the thermal background and counts warm regions in each frame.
-WirelessCommunication.h
-  Defines shared Wi-Fi settings, status messages, and reset commands.
-WirelessCommunication.cpp
-  Sends sensor status and receives reset commands in a FreeRTOS task.
-server.ino
-  Hosts the Wi-Fi network, displays counts, and sends reset requests.
+Main File Roles
+~~~~~~~~~~~~~~~
 
-Libraries and sources
+File                       Role
+-------------------------  -----------------------------------------------------
+integrated.ino             Initializes and reads both sensors, runs the counter,
+                           and publishes status.
+passageCounter.hpp         Validates LiDAR crossings using thermal evidence and
+                           maintains IN, OUT, and OCCUPANCY.
+systemConfig.hpp           Defines sensor polling, passage timing, and starting
+                           occupancy.
+regions.hpp                Groups neighboring cells in either sensor grid.
+lidarCommon.hpp            Configures the LiDAR and checks ranging data.
+directionSettings.hpp and  Define grid orientation, detection settings, and
+counterTypes.hpp           tracking data.
+directionCounter.hpp       Tracks LiDAR centroids and reports crossing
+                           directions.
+thermalCamera.cpp and      Read thermal subpages and assemble temperature
+thermalCamera.hpp          frames.
+blobDetector.hpp           Calibrates the thermal background and counts warm
+                           regions in each frame.
+WirelessCommunication.h    Defines shared Wi-Fi settings, status messages, and
+                           reset commands.
+WirelessCommunication.cpp  Sends sensor status and receives reset commands in a
+                           FreeRTOS task.
+server.ino                 Hosts the Wi-Fi network, displays counts, and sends
+                           reset requests.
+
+Libraries and Sources
 ---------------------
 
 - SparkFun Electronics, SparkFun VL53L5CX Arduino Library, version 1.0.3.
-  Provides the LiDAR interface and bundles the STMicroelectronics ranging
-  driver. Source is included in integrated/src/lidar/sparkfun/.
+  The sketch uses this library to read the VL53L7CX sensor. The library
+  includes the STMicroelectronics ranging driver. Source is included in
+  integrated/src/lidar/sparkfun/.
   License notices are in integrated/src/lidar/sparkfun/LICENSE.md.
   https://github.com/sparkfun/SparkFun_VL53L5CX_Arduino_Library
 
