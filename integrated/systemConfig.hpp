@@ -1,10 +1,8 @@
 #pragma once
 
-#include <cstdint>
+#include <stdint.h>
 
 namespace settings {
-using namespace std;
-
 const unsigned long i2c_hz = 400000;
 const uint32_t thermal_poll_ms = 10;
 const uint32_t log_ms = 200;

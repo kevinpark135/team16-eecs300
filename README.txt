@@ -1,4 +1,4 @@
-Team 16 Doorway People Counter
+Room Occupancy Tracker
 ==============================
 
 Setup and use

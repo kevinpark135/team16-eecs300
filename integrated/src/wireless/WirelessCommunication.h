@@ -6,9 +6,8 @@
 
 // Shared Wi-Fi settings and message definitions for the two sketches.
 namespace wireless_config {
-using namespace std;
-
-// Both boards use this local network; no external router is needed.
+// Both boards use the server's local network.
+constexpr uint8_t server_ip[] = {192, 168, 4, 1};
 constexpr char ssid[] = "team16";
 constexpr char password[] = "team16final";
 constexpr uint16_t port = 80;
@@ -18,8 +17,6 @@ constexpr uint32_t command_timeout_ms = 5000;
 }
 
 namespace telemetry {
-using namespace std;
-
 constexpr unsigned int line_capacity = 512;
 
 struct Status {
@@ -72,8 +69,8 @@ class Reader {
  public:
   explicit Reader(const char *line) : cursor(line) {}
   bool prefix(const char *text) {
-    const unsigned int size = strlen(text);
-    if (strncmp(cursor, text, size) != 0) { return false; }
+    const unsigned int size = std::strlen(text);
+    if (std::strncmp(cursor, text, size) != 0) { return false; }
     cursor += size;
     return true;
   }
@@ -112,29 +109,29 @@ class Reader {
     ++cursor;
     return separator();
   }
-  bool end() const { return *cursor == '\0' && !trailing_comma; }
+  bool end() const { return *cursor == '\0'; }
  private:
   bool separator() {
-    trailing_comma = *cursor == ',';
-    if (trailing_comma) { ++cursor; return true; }
-    return *cursor == '\0';
+    if (end()) { return true; }
+    if (*cursor != ',') { return false; }
+    ++cursor;
+    return !end(); // A trailing comma would start an empty field.
   }
   const char *cursor;
-  bool trailing_comma = false;
 };
 
 // REQUIRES: line has room for capacity bytes, including the terminator.
 // EFFECTS: Write one newline-terminated message. Return zero if it does not fit.
 inline unsigned int format_status(const Status &s, char *line, unsigned int capacity) {
-  const int size = snprintf(line, capacity,
-      "STATE,1,%lu,%lu,%lu,%lu,%lu,%ld,%d,%d,%lu,%lu,%lu,%lu,%d,%u,%u,%u,%u,%lu,%lu,%c,%d,%d\n",
+  const int size = std::snprintf(line, capacity,
+      "STATE,1,%lu,%lu,%lu,%lu,%lu,%d,%d,%d,%lu,%lu,%lu,%lu,%d,%d,%d,%d,%lu,%lu,%lu,%c,%d,%d\n",
       static_cast<unsigned long>(s.boot), static_cast<unsigned long>(s.sequence),
       static_cast<unsigned long>(s.uptime_ms), static_cast<unsigned long>(s.in),
-      static_cast<unsigned long>(s.out), static_cast<long>(s.occupancy), s.centroid, s.thermal,
+      static_cast<unsigned long>(s.out), s.occupancy, s.centroid, s.thermal,
       static_cast<unsigned long>(s.pending), static_cast<unsigned long>(s.rejected),
       static_cast<unsigned long>(s.lidar_frames), static_cast<unsigned long>(s.lidar_errors),
-      s.thermal_error, unsigned(s.ready), unsigned(s.calibrated), unsigned(s.lidar_fresh),
-      unsigned(s.thermal_status), static_cast<unsigned long>(s.command_server),
+      s.thermal_error, s.ready, s.calibrated, s.lidar_fresh,
+      static_cast<unsigned long>(s.thermal_status), static_cast<unsigned long>(s.command_server),
       static_cast<unsigned long>(s.command_id), s.last_action, s.setup_error, s.rssi);
   return size > 0 && static_cast<unsigned int>(size) < capacity ? size : 0;
 }
@@ -162,10 +159,14 @@ inline bool parse_status(const char *line, Status &result) {
 }
 
 inline unsigned int format_command(const Command &c, char *line, unsigned int capacity) {
-  const int size = snprintf(line, capacity, "CMD,1,%lu,%lu,%lu,%c,%lu\n",
+  const int size = std::snprintf(line, capacity, "CMD,1,%lu,%lu,%lu,%c,%lu\n",
       static_cast<unsigned long>(c.server), static_cast<unsigned long>(c.id),
       static_cast<unsigned long>(c.target_boot), c.action, static_cast<unsigned long>(c.expires_at));
   return size > 0 && static_cast<unsigned int>(size) < capacity ? size : 0;
+}
+
+inline bool valid_command(const Command &c) {
+  return c.server != 0 && c.id != 0 && c.target_boot != 0 && valid_action(c.action);
 }
 
 inline bool parse_command(const char *line, Command &result) {
@@ -174,7 +175,7 @@ inline bool parse_command(const char *line, Command &result) {
   if (!reader.prefix("CMD,1,") || !reader.number(c.server) || !reader.number(c.id) ||
       !reader.number(c.target_boot) || !reader.action(c.action) ||
       !reader.number(c.expires_at) || !reader.end()) { return false; }
-  if (c.server == 0 || c.id == 0 || c.target_boot == 0 || !valid_action(c.action)) { return false; }
+  if (!valid_command(c)) { return false; }
   result = c;
   return true;
 }
@@ -182,9 +183,7 @@ inline bool parse_command(const char *line, Command &result) {
 // MODIFIES: The acknowledgement fields in status for an accepted reset.
 // EFFECTS: Accept each fresh reset once, even if the server retries it.
 inline bool accept_command(const Command &cmd, Status &status, uint32_t now) {
-  if (!valid_action(cmd.action) || cmd.target_boot != status.boot || cmd.server == 0 || cmd.id == 0) {
-    return false;
-  }
+  if (!valid_command(cmd) || cmd.target_boot != status.boot) { return false; }
   // Signed differences keep the comparison valid when millis() wraps.
   if (static_cast<int32_t>(now - cmd.expires_at) >= 0) { return false; }
   if (cmd.server == status.command_server &&
@@ -203,34 +202,34 @@ inline const char *thermal_name(unsigned int status) {
 // Used by both boards so debug mode preserves the integrated status text.
 inline void format_debug(const Status &s, char *text, unsigned int capacity) {
   if (!s.calibrated) {
-    snprintf(text, capacity, "[calibration] LiDAR frames=%lu errors=%lu thermal=%s\r\n",
+    std::snprintf(text, capacity, "[calibration] LiDAR frames=%lu errors=%lu thermal=%s\r\n",
         static_cast<unsigned long>(s.lidar_frames), static_cast<unsigned long>(s.lidar_errors),
         thermal_name(s.thermal_status));
     return;
   }
   char centroid[16] = "--", thermal[16] = "--", error[48] = {};
-  if (s.centroid >= 0) { snprintf(centroid, sizeof(centroid), "%d", s.centroid); }
-  if (s.thermal >= 0) { snprintf(thermal, sizeof(thermal), "%d", s.thermal); }
-  if (s.thermal_error != 0) { snprintf(error, sizeof(error), "    thermalError=%d", s.thermal_error); }
-  snprintf(text, capacity,
-      "RUNNING COUNT | IN: %-10luOUT: %-10luCENTROID: %-10sOCCUPANCY: %-10ldTHERMAL: %s"
+  if (s.centroid >= 0) { std::snprintf(centroid, sizeof(centroid), "%d", s.centroid); }
+  if (s.thermal >= 0) { std::snprintf(thermal, sizeof(thermal), "%d", s.thermal); }
+  if (s.thermal_error != 0) { std::snprintf(error, sizeof(error), "    thermalError=%d", s.thermal_error); }
+  std::snprintf(text, capacity,
+      "RUNNING COUNT | IN: %-10luOUT: %-10luCENTROID: %-10sOCCUPANCY: %-10dTHERMAL: %s"
       "    PENDING: %lu    REJECTED: %lu%s\r\n",
       static_cast<unsigned long>(s.in), static_cast<unsigned long>(s.out), centroid,
-      static_cast<long>(s.occupancy), thermal, static_cast<unsigned long>(s.pending),
+      s.occupancy, thermal, static_cast<unsigned long>(s.pending),
       static_cast<unsigned long>(s.rejected), error);
 }
 
 inline void format_counts(const Status &s, bool online, char *text, unsigned int capacity) {
   if (!online) {
-    snprintf(text, capacity, "IN: --    OUT: --    OCCUPANCY: --\n\n");
+    std::snprintf(text, capacity, "IN: --    OUT: --    OCCUPANCY: --\n\n");
     return;
   }
-  snprintf(text, capacity, "IN: %lu    OUT: %lu    OCCUPANCY: %ld\n\n",
-      static_cast<unsigned long>(s.in), static_cast<unsigned long>(s.out), static_cast<long>(s.occupancy));
+  std::snprintf(text, capacity, "IN: %lu    OUT: %lu    OCCUPANCY: %d\n\n",
+      static_cast<unsigned long>(s.in), static_cast<unsigned long>(s.out), s.occupancy);
 }
-}
+} // namespace telemetry
 
-// Start Wi-Fi on a separate task, as in Lab 07.
+// EFFECTS: Start the Wi-Fi task. Return false if queue or task creation fails.
 bool init_wifi_task(uint32_t boot);
 // Copy the latest sensor results for the Wi-Fi task without waiting for the network.
 void update_shared_status(const telemetry::Status &status);

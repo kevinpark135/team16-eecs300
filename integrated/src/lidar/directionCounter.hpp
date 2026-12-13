@@ -5,13 +5,11 @@
 #include <algorithm>
 
 namespace lidar {
-using namespace std;
-
 class Tracker {
  public:
   bool calibrated() const { return frames >= calibration_frames; }
   bool overflow() const { return regions > max_objects; }
-  int count() const { return min(regions, max_objects); }
+  int count() const { return std::min(regions, max_objects); }
   uint32_t last_frame_time() const { return last_frame; }
 
   // REQUIRES: Both arrays contain one rotated 8x8 frame in row order.
@@ -19,17 +17,17 @@ class Tracker {
   // EFFECTS: Returns each completed crossing once. PassageCounter validates it.
   FrameEvents process_frame(const int distances[], const bool valid[], uint32_t now) {
     FrameEvents events;
-    for (Track &track : tracks) {
-      if (track.active() && now - track.last_seen > track_timeout_ms) {
-        track = Track{};
-      }
-    }
     last_frame = now;
     if (!calibrated()) {
       learn_floor(distances, valid);
       return events;
     }
 
+    for (Track &track : tracks) {
+      if (track.active() && now - track.last_seen > track_timeout_ms) {
+        track = Track{};
+      }
+    }
     find_regions(distances, valid);
     if (overflow()) {
       for (Track &track : tracks) { track.miss(); }
@@ -61,10 +59,10 @@ class Tracker {
         ++samples[i];
       }
     }
-    if (++frames == calibration_frames) {
-      for (int i = 0; i < zone_count; ++i) {
-        if (floor_known(i)) { floor_mm[i] /= samples[i]; }
-      }
+    ++frames;
+    if (!calibrated()) { return; }
+    for (int i = 0; i < zone_count; ++i) {
+      if (floor_known(i)) { floor_mm[i] /= samples[i]; }
     }
   }
 
@@ -87,6 +85,10 @@ class Tracker {
     return {static_cast<float>(sum_x / total), static_cast<float>(sum_y / total), size};
   }
 
+  bool distant_cell(int cell, const int distances[]) const {
+    return floor_known(cell) && distances[cell] > small_min_mm;
+  }
+
   void find_regions(const int distances[], const bool valid[]) {
     bool mask[zone_count];
     for (int i = 0; i < zone_count; ++i) {
@@ -104,10 +106,10 @@ class Tracker {
         ++regions;
         if (overflow()) { return; }
         objects[regions - 1] = centroid(cells, size, distances);
-      } else if (size == small_cells && floor_known(cells[0]) && floor_known(cells[1]) &&
-                 distances[cells[0]] > small_min_mm && distances[cells[1]] > small_min_mm) {
+      } else if (size == small_cells && distant_cell(cells[0], distances) &&
+                 distant_cell(cells[1], distances)) {
         ++small_count;
-        small = centroid(cells, size, distances);
+        if (small_count == 1) { small = centroid(cells, size, distances); }
       }
     }
     // Admit one distant two-cell target only in an otherwise clear doorway.
@@ -116,7 +118,7 @@ class Tracker {
       regions = 1;
     }
     if (regions == 2 && objects[1].cells > objects[0].cells) {
-      swap(objects[0], objects[1]);
+      std::swap(objects[0], objects[1]);
     }
   }
 
@@ -134,17 +136,24 @@ class Tracker {
     return -1;
   }
 
-  // Try each pairing of the two tracks. Prefer more matches, then less error.
-  // A choice of -1 means that track was missed.
-  void match_tracks(uint32_t now, int match[]) const {
+  // MODIFIES: match holds the chosen detection for each track, or -1 for a miss.
+  // EFFECTS: Maximize matches, then minimize prediction error. Return true
+  //          if both tracks could explain a single observation.
+  bool match_tracks(uint32_t now, int match[]) const {
+    float costs[max_objects][max_objects];
+    for (int i = 0; i < max_objects; ++i) {
+      for (int j = 0; j < regions; ++j) {
+        costs[i][j] = match_cost(tracks[i], objects[j], now);
+      }
+    }
     int best_count = -1;
     float best_cost = 0;
     for (int a = -1; a < regions; ++a) {
-      const float cost_a = a < 0 ? 0 : match_cost(tracks[0], objects[a], now);
+      const float cost_a = a < 0 ? 0 : costs[0][a];
       if (cost_a < 0) { continue; }
       for (int b = -1; b < regions; ++b) {
         if (a >= 0 && a == b) { continue; }
-        const float cost_b = b < 0 ? 0 : match_cost(tracks[1], objects[b], now);
+        const float cost_b = b < 0 ? 0 : costs[1][b];
         if (cost_b < 0) { continue; }
         const int matches = (a >= 0) + (b >= 0);
         const float cost = cost_a + cost_b;
@@ -156,13 +165,12 @@ class Tracker {
         }
       }
     }
+    return regions == 1 && costs[0][0] >= 0 && costs[1][0] >= 0;
   }
 
   void update_tracks(uint32_t now, FrameEvents &events) {
     int match[max_objects] = {-1, -1};
-    match_tracks(now, match);
-    const bool ambiguous = regions == 1 && match_cost(tracks[0], objects[0], now) >= 0 &&
-                           match_cost(tracks[1], objects[0], now) >= 0;
+    const bool ambiguous = match_tracks(now, match);
     for (int i = 0; i < max_objects; ++i) {
       if (match[i] < 0) { tracks[i].miss(); }
       else { observe(tracks[i], objects[match[i]], now, ambiguous, events); }
@@ -186,18 +194,15 @@ class Tracker {
     track.move_to(pos, now);
     const bool small = pos.cells == small_cells;
     if (small) { track.needs_heat = true; }
-    if (ambiguous) {
-      track.clear_start = false;
-      track.saw_middle = false;
-    }
+    if (ambiguous) { track.path = Path::Incomplete; }
 
     const Zone zone = pos.zone();
     if (zone == Zone::Middle) {
-      track.saw_middle = !ambiguous;
+      if (track.path == Path::AtEndpoint) { track.path = Path::ThroughMiddle; }
       return;
     }
     const bool crossed = track.start != Zone::Unknown && track.start != zone;
-    const bool full_path = track.clear_start && track.saw_middle;
+    const bool full_path = track.path == Path::ThroughMiddle;
     if (crossed && (!track.needs_heat || full_path)) {
       const Direction direction = zone == Zone::B ? Direction::Enter : Direction::Exit;
       events.crossings[events.count++] = {next_sequence++, track.id, direction,
@@ -206,9 +211,8 @@ class Tracker {
 
     // Each endpoint can also start a return trip.
     track.start = zone;
-    track.saw_middle = false;
     if (!ambiguous) {
-      track.clear_start = true;
+      track.path = Path::AtEndpoint;
       track.needs_heat = small;
       track.departure_at = now;
     }

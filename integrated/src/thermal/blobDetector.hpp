@@ -3,12 +3,10 @@
 #include "../regions.hpp"
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
+#include <stdint.h>
 #include <vector>
 
 namespace thermal {
-using namespace std;
-
 const int width = 32;
 const int height = 24;
 const int pixel_count = width * height;
@@ -34,10 +32,10 @@ class BlobDetector {
       return -1;
     }
 
-    bool warm[pixel_count] = {};
+    bool warm[pixel_count];
     int valid = 0;
     for (int i = 0; i < pixel_count; ++i) {
-      if (!isfinite(temp[i]) || !isfinite(background[i])) { continue; }
+      if (!std::isfinite(temp[i]) || !std::isfinite(background[i])) { continue; }
       ++valid;
       const double rise = static_cast<double>(temp[i]) - background[i];
       warm[i] = temp[i] >= min_temp_c && rise >= min_rise_c;
@@ -48,6 +46,55 @@ class BlobDetector {
     }
 
     state = Status::Ready;
+    return count_blobs(warm, temp);
+  }
+
+ private:
+  Status state = Status::Waiting;
+  int frames = 0;
+  std::vector<float> samples[calibration_frames];
+  float background[pixel_count] = {};
+
+  // Store one frame at a time so calibration only needs 20 temporary buffers.
+  void calibrate(const float temp[]) {
+    samples[frames].assign(temp, temp + pixel_count);
+    state = Status::Invalid;
+    for (float value : samples[frames]) {
+      if (std::isfinite(value)) {
+        state = Status::Calibrating;
+        break;
+      }
+    }
+    ++frames;
+    if (frames < calibration_frames) { return; }
+
+    for (int i = 0; i < pixel_count; ++i) {
+      background[i] = median_temperature(i);
+    }
+    for (std::vector<float> &frame : samples) {
+      frame.clear();
+      frame.shrink_to_fit();
+    }
+  }
+
+  // EFFECTS: Ignore bad readings. At least half the frames must be usable.
+  float median_temperature(int pixel) const {
+    float values[calibration_frames];
+    int count = 0;
+    for (const std::vector<float> &frame : samples) {
+      if (std::isfinite(frame[pixel])) {
+        values[count++] = frame[pixel];
+      }
+    }
+    if (count * 2 < calibration_frames) { return NAN; }
+    std::sort(values, values + count);
+    const double low = values[(count - 1) / 2];
+    const double high = values[count / 2];
+    return static_cast<float>((low + high) / 2.0);
+  }
+
+  // MODIFIES: collect_region clears each connected patch in warm.
+  int count_blobs(bool warm[], const float temp[]) const {
     int blobs = 0;
     int pixels[pixel_count];
     for (int i = 0; i < pixel_count; ++i) {
@@ -55,44 +102,12 @@ class BlobDetector {
       const int size = collect_region(warm, width, height, i, pixels);
       if (size < min_area) { continue; }
       ++blobs;
-      if (size >= 2 * min_area && (can_split(pixels, size, temp, true) ||
-                                  can_split(pixels, size, temp, false))) {
+      if (size < 2 * min_area) { continue; }
+      if (can_split(pixels, size, temp, true) || can_split(pixels, size, temp, false)) {
         ++blobs;
       }
     }
     return blobs;
-  }
-
- private:
-  Status state = Status::Waiting;
-  int frames = 0;
-  vector<float> samples[pixel_count];
-  float background[pixel_count] = {};
-
-  // Take each pixel's median to limit the effect of isolated hot readings.
-  void calibrate(const float temp[]) {
-    state = Status::Invalid;
-    for (int i = 0; i < pixel_count; ++i) {
-      if (frames == 0) { samples[i].reserve(calibration_frames); }
-      if (isfinite(temp[i])) {
-        samples[i].push_back(temp[i]);
-        state = Status::Calibrating;
-      }
-    }
-    if (++frames < calibration_frames) { return; }
-    for (int i = 0; i < pixel_count; ++i) {
-      vector<float> &values = samples[i];
-      const int n = values.size();
-      background[i] = NAN;
-      if (n >= (calibration_frames + 1) / 2) {
-        sort(values.begin(), values.end());
-        const double low = values[(n - 1) / 2];
-        const double high = values[n / 2];
-        background[i] = static_cast<float>((low + high) / 2.0);
-      }
-      values.clear();
-      values.shrink_to_fit();
-    }
   }
 
   // Find the warmest row or column on one side of a possible split.
@@ -130,7 +145,7 @@ class BlobDetector {
       const int left = peak(area, rise, 0, gap, 1);
       const int right = peak(area, rise, length - 1, gap, -1);
       if (left < 0 || right < 0 || right - left < min_separation) { continue; }
-      const double depth = min(rise[left], rise[right]) - rise[gap];
+      const double depth = std::min(rise[left], rise[right]) - rise[gap];
       if (depth >= min_depth_c) { return true; }
     }
     return false;

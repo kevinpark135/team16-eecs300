@@ -9,18 +9,15 @@
 #include "src/wireless/WirelessCommunication.h"
 #include "systemConfig.hpp"
 
-using namespace std;
-
 SparkFun_VL53L5CX sensor;
-VL53L5CX_ResultsData lidar_data;
+lidar::Frame grid;
 lidar::Tracker tracker;
 ThermalCamera camera;
 thermal::BlobDetector detector;
 passage::PassageCounter people;
 
 telemetry::Status status;
-uint32_t last_poll = 0, thermal_at = 0;
-uint32_t last_log = 0, last_publish = 0;
+uint32_t last_thermal_frame = 0;
 bool show_grid = false;
 bool rebooting = false;
 uint32_t reboot_at = 0;
@@ -32,28 +29,21 @@ void read_lidar() {
     }
     return;
   }
-  if (!sensor.getRangingData(&lidar_data)) {
+  VL53L5CX_ResultsData data = {};
+  if (!sensor.getRangingData(&data)) {
     ++status.lidar_errors;
     return;
   }
 
-  int distances[lidar::zone_count];
-  bool valid[lidar::zone_count];
-  for (int row = 0; row < lidar::grid_size; ++row) {
-    for (int col = 0; col < lidar::grid_size; ++col) {
-      const int cell = row * lidar::grid_size + col;
-      const int zone = lidar::raw_zone(row, col);
-      distances[cell] = lidar_data.distance_mm[zone];
-      valid[cell] = lidar::valid_reading(lidar_data, zone);
-    }
-  }
+  grid.update(data);
   ++status.lidar_frames;
   const uint32_t now = millis();
-  const lidar::FrameEvents events = tracker.process_frame(distances, valid, now);
+  const lidar::FrameEvents events = tracker.process_frame(grid.distances, grid.valid, now);
   people.lidar_frame(events, tracker.calibrated() && !tracker.overflow(), now);
 }
 
 void read_thermal() {
+  static uint32_t last_poll = 0;
   const uint32_t now = millis();
   if (now - last_poll < settings::thermal_poll_ms) { return; }
   last_poll = now;
@@ -65,19 +55,19 @@ void read_thermal() {
     return;
   }
   status.thermal_error = 0;
-  thermal_at = millis();
+  last_thermal_frame = millis();
   const int blobs = detector.process_frame(camera.temperatures());
-  people.thermal_frame(blobs, thermal_at);
+  people.thermal_frame(blobs, last_thermal_frame);
 }
 
 void print_grid() {
   Serial.println();
   for (int row = 0; row < lidar::grid_size; ++row) {
     for (int col = 0; col < lidar::grid_size; ++col) {
-      const int zone = lidar::raw_zone(row, col);
+      const int cell = row * lidar::grid_size + col;
       if (!status.lidar_fresh) { Serial.printf("%5s ", "--"); }
-      else if (!lidar::valid_reading(lidar_data, zone)) { Serial.printf("%5s ", "X"); }
-      else { Serial.printf("%5d ", static_cast<int>(lidar_data.distance_mm[zone])); }
+      else if (!grid.valid[cell]) { Serial.printf("%5s ", "X"); }
+      else { Serial.printf("%5d ", grid.distances[cell]); }
     }
     Serial.println();
   }
@@ -96,12 +86,15 @@ void update_status(uint32_t now) {
                        now - tracker.last_frame_time() <= settings::lidar_fresh_ms;
   status.centroid = status.calibrated && status.lidar_fresh ? tracker.count() : -1;
   status.thermal = people.thermal_count(now);
-  const bool stale = status.ready && now - thermal_at >= thermal::stale_ms;
-  status.thermal_status = static_cast<unsigned>(stale ? thermal::Status::Stale : detector.status());
+  const bool stale = status.ready && now - last_thermal_frame >= thermal::stale_ms;
+  const thermal::Status state = stale ? thermal::Status::Stale : detector.status();
+  status.thermal_status = static_cast<uint32_t>(state);
 }
 
 // Publish setup changes and command acknowledgements immediately.
 void report_status(bool force = false) {
+  static uint32_t last_log = 0;
+  static uint32_t last_publish = 0;
   const uint32_t now = millis();
   const bool log = status.ready && !force && now - last_log >= settings::log_ms;
   const bool send = force || now - last_publish >= settings::log_ms;
@@ -186,7 +179,7 @@ void setup() {
 
   status.setup_error = start_sensors();
   status.ready = status.setup_error == 0;
-  thermal_at = millis();
+  last_thermal_frame = millis();
   report_status(true);
   if (!status.ready) { return; }
   Serial.println("Keep all views empty during background calibration.");

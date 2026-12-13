@@ -3,10 +3,9 @@
 #include "directionSettings.hpp"
 
 namespace lidar {
-using namespace std;
-
 enum class Direction { None, Exit, Enter };
 enum class Zone { Unknown, A, Middle, B };
+enum class Path { Incomplete, AtEndpoint, ThroughMiddle };
 
 struct Detection {
   float x = 0;
@@ -41,8 +40,7 @@ struct Track {
   uint32_t last_seen = 0;
   float vx = 0, vy = 0; // Cells per millisecond.
   Zone start = Zone::Unknown;
-  bool clear_start = false;
-  bool saw_middle = false;
+  Path path = Path::Incomplete;
   bool needs_heat = false;
   uint32_t departure_at = 0;
 
@@ -50,9 +48,9 @@ struct Track {
 
   void miss() {
     if (!active()) { return; }
-    clear_start = false;
-    saw_middle = false;
-    if (++misses >= max_misses) { *this = Track{}; }
+    path = Path::Incomplete;
+    ++misses;
+    if (misses >= max_misses) { *this = Track{}; }
   }
 
   // Only consecutive sightings provide a velocity for the next prediction.

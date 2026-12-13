@@ -14,6 +14,7 @@
  * limitations under the License.
  *
  */
+// Team 16: nonblocking frame reads and direct conversion of signed EEPROM fields.
 #include "MLX90640_I2C_Driver.h"
 #include "MLX90640_API.h"
 #include <math.h>
@@ -590,15 +591,7 @@ void ExtractPTATParameters(uint16_t *eeData, paramsMLX90640 *mlx90640)
 
 void ExtractGainParameters(uint16_t *eeData, paramsMLX90640 *mlx90640)
 {
-    int16_t gainEE;
-    
-    gainEE = eeData[48];
-    if(gainEE > 32767)
-    {
-        gainEE = gainEE -65536;
-    }
-    
-    mlx90640->gainEE = gainEE;    
+    mlx90640->gainEE = static_cast<int16_t>(eeData[48]);
 }
 
 //------------------------------------------------------------------------------
@@ -755,7 +748,6 @@ void ExtractOffsetParameters(uint16_t *eeData, paramsMLX90640 *mlx90640)
     int occRow[24];
     int occColumn[32];
     int p = 0;
-    int16_t offsetRef;
     uint8_t occRowScale;
     uint8_t occColumnScale;
     uint8_t occRemScale;
@@ -764,12 +756,8 @@ void ExtractOffsetParameters(uint16_t *eeData, paramsMLX90640 *mlx90640)
     occRemScale = (eeData[16] & 0x000F);
     occColumnScale = (eeData[16] & 0x00F0) >> 4;
     occRowScale = (eeData[16] & 0x0F00) >> 8;
-    offsetRef = eeData[17];
-    if (offsetRef > 32767)
-    {
-        offsetRef = offsetRef - 65536;
-    }
-    
+    const int16_t offsetRef = static_cast<int16_t>(eeData[17]);
+
     for(int i = 0; i < 6; i++)
     {
         p = i * 4;
@@ -826,42 +814,16 @@ void ExtractKtaPixelParameters(uint16_t *eeData, paramsMLX90640 *mlx90640)
 {
     int p = 0;
     int8_t KtaRC[4];
-    int8_t KtaRoCo;
-    int8_t KtaRoCe;
-    int8_t KtaReCo;
-    int8_t KtaReCe;
     uint8_t ktaScale1;
     uint8_t ktaScale2;
     uint8_t split;
 
-    KtaRoCo = (eeData[54] & 0xFF00) >> 8;
-    if (KtaRoCo > 127)
-    {
-        KtaRoCo = KtaRoCo - 256;
-    }
-    KtaRC[0] = KtaRoCo;
-    
-    KtaReCo = (eeData[54] & 0x00FF);
-    if (KtaReCo > 127)
-    {
-        KtaReCo = KtaReCo - 256;
-    }
-    KtaRC[2] = KtaReCo;
-      
-    KtaRoCe = (eeData[55] & 0xFF00) >> 8;
-    if (KtaRoCe > 127)
-    {
-        KtaRoCe = KtaRoCe - 256;
-    }
-    KtaRC[1] = KtaRoCe;
-      
-    KtaReCe = (eeData[55] & 0x00FF);
-    if (KtaReCe > 127)
-    {
-        KtaReCe = KtaReCe - 256;
-    }
-    KtaRC[3] = KtaReCe;
-  
+    // Even row indices use the high bytes, odd indices use the low bytes.
+    KtaRC[0] = static_cast<int8_t>(eeData[54] >> 8);
+    KtaRC[1] = static_cast<int8_t>(eeData[55] >> 8);
+    KtaRC[2] = static_cast<int8_t>(eeData[54] & 0xFF);
+    KtaRC[3] = static_cast<int8_t>(eeData[55] & 0xFF);
+
     ktaScale1 = ((eeData[56] & 0x00F0) >> 4) + 8;
     ktaScale2 = (eeData[56] & 0x000F);
 

@@ -5,8 +5,6 @@
 #include <freertos/queue.h>
 #include <freertos/task.h>
 
-using namespace std;
-
 namespace {
 // The sensor loop and Wi-Fi task exchange copies through these two queues.
 QueueHandle_t status_queue = nullptr;
@@ -37,6 +35,7 @@ void network_task(void *) {
   const uint32_t wifi_retry_ms = 5000;
   const uint32_t tcp_retry_ms = 1000;
   const int connect_timeout_ms = 250;
+  const IPAddress server_address(wireless_config::server_ip);
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   WiFi.begin(wireless_config::ssid, wireless_config::password);
@@ -59,7 +58,7 @@ void network_task(void *) {
       client.stop();
       input.reset();
       last_connect = now;
-      if (client.connect(IPAddress(192, 168, 4, 1), wireless_config::port, connect_timeout_ms)) {
+      if (client.connect(server_address, wireless_config::port, connect_timeout_ms)) {
         client.setNoDelay(true);
         last_send = now - wireless_config::send_ms;
       }

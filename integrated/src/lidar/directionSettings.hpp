@@ -1,10 +1,8 @@
 #pragma once
 
-#include <cstdint>
+#include <stdint.h>
 
 namespace lidar {
-using namespace std;
-
 const int grid_size = 8;
 const int zone_count = grid_size * grid_size;
 const int max_objects = 2;

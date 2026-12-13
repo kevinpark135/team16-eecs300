@@ -4,8 +4,6 @@
 #include "systemConfig.hpp"
 
 namespace passage {
-using namespace std;
-
 // LiDAR supplies direction. Thermal counts can confirm a crossing, never create one.
 class PassageCounter {
  public:
@@ -18,7 +16,7 @@ class PassageCounter {
   int pending() const {
     int count = 0;
     for (const Group &group : groups) {
-      if (group.active) { ++count; }
+      if (group.people > 0) { ++count; }
     }
     return count;
   }
@@ -43,7 +41,7 @@ class PassageCounter {
     blobs = count;
     if (count < 0) { return; }
     if (repeats < settings::stable_frames) { ++repeats; }
-    if (thermal_count(now) >= 1 && count <= lidar::max_objects) {
+    if (repeats == settings::stable_frames && count >= 1 && count <= lidar::max_objects) {
       evidence[count - 1] = {true, now};
     }
   }
@@ -67,26 +65,26 @@ class PassageCounter {
     }
   }
 
-  // Resolve groups as soon as heat confirms them, or at the two-second deadline.
+  // EFFECTS: After the grouping interval, heat can confirm all crossings.
+  //          At the deadline only uninterrupted paths can still count.
   void update(uint32_t now) {
+    const bool lidar_ok = lidar_valid && now - lidar_at <= settings::lidar_fresh_ms;
+    const bool thermal_ok = thermal_fresh(now) && blobs <= lidar::max_objects;
     for (Group &group : groups) {
-      if (!group.active) { continue; }
       const uint32_t age = now - group.start;
-      if (age < settings::group_ms) { continue; }
+      if (group.people == 0 || age < settings::group_ms) { continue; }
 
-      const bool valid = !group.conflict && lidar_valid && now - lidar_at <= settings::lidar_fresh_ms &&
-                         thermal_fresh(now) && blobs <= lidar::max_objects;
-      if (age >= settings::window_ms) {
-        if (valid) {
-          in_count += group.full_in;
-          out_count += group.full_out;
-        }
-        if (!valid || group.full_in != group.in || group.full_out != group.out) { ++rejects; }
-      } else if (valid && thermal_count(now) >= 0 && confirmed(group, now)) {
+      const bool valid = lidar_ok && thermal_ok && !group.conflict;
+      if (age < settings::window_ms) {
+        if (!valid || !confirmed(group.people, now)) { continue; }
         in_count += group.in;
         out_count += group.out;
+      } else if (valid) {
+        in_count += group.full_in;
+        out_count += group.full_out;
+        if (group.full_in != group.in || group.full_out != group.out) { ++rejects; }
       } else {
-        continue;
+        ++rejects;
       }
       group = Group{};
     }
@@ -96,14 +94,17 @@ class PassageCounter {
   struct Evidence {
     bool seen = false;
     uint32_t time = 0;
+
+    bool fresh(uint32_t now) const {
+      return seen && now - time <= settings::thermal_fresh_ms;
+    }
   };
 
   struct Group {
-    bool active = false;
     bool conflict = false;
     uint32_t start = 0;
     uint32_t ids[lidar::max_objects] = {};
-    int people = 0;
+    int people = 0; // An empty slot has no track IDs.
     int in = 0, out = 0;
     int full_in = 0, full_out = 0;
 
@@ -134,20 +135,22 @@ class PassageCounter {
   // A two-cell target needs one stable blob observed after its departure.
   void check_small(const lidar::Crossing &event, uint32_t now) {
     const Evidence &one = evidence[0];
-    const bool recent = one.seen && now - one.time <= settings::thermal_fresh_ms &&
-                        static_cast<int32_t>(one.time - event.departure_at) >= 0;
-    if (!event.full_path || !recent || !thermal_fresh(now) || blobs > 1) { ++rejects; }
-    else if (event.direction == lidar::Direction::Enter) { ++in_count; }
-    else { ++out_count; }
+    const bool after_departure = static_cast<int32_t>(one.time - event.departure_at) >= 0;
+    const bool heat_ok = thermal_fresh(now) && blobs <= 1 && one.fresh(now) && after_departure;
+    if (!event.full_path || !heat_ok) {
+      ++rejects;
+    } else if (event.direction == lidar::Direction::Enter) {
+      ++in_count;
+    } else {
+      ++out_count;
+    }
   }
 
-  bool confirmed(const Group &group, uint32_t now) const {
-    for (int count = group.people; count <= lidar::max_objects; ++count) {
-      const Evidence &item = evidence[count - 1];
-      if (!item.seen || now - item.time > settings::thermal_fresh_ms) { continue; }
-      const auto offset = static_cast<int32_t>(item.time - group.start);
-      if (offset >= -static_cast<int32_t>(settings::thermal_fresh_ms) &&
-          offset < static_cast<int32_t>(settings::window_ms)) { return true; }
+  // Called before the deadline, so fresh evidence is already inside the window.
+  bool confirmed(int people, uint32_t now) const {
+    if (repeats < settings::stable_frames) { return false; }
+    for (int count = people; count <= lidar::max_objects; ++count) {
+      if (evidence[count - 1].fresh(now)) { return true; }
     }
     return false;
   }
@@ -156,13 +159,13 @@ class PassageCounter {
   Group *find_group(uint32_t now) {
     Group *free_slot = nullptr;
     for (Group &group : groups) {
-      if (group.active && now - group.start < settings::group_ms) { return &group; }
-      if (!group.active && !free_slot) { free_slot = &group; }
+      if (group.people == 0) {
+        if (!free_slot) { free_slot = &group; }
+      } else if (now - group.start < settings::group_ms) {
+        return &group;
+      }
     }
-    if (free_slot) {
-      free_slot->active = true;
-      free_slot->start = now;
-    }
+    if (free_slot) { free_slot->start = now; }
     return free_slot;
   }
 

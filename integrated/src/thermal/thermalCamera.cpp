@@ -3,8 +3,6 @@
 #include <Wire.h>
 #include <cmath>
 
-using namespace std;
-
 namespace {
 const uint8_t sensor_address = 0x33;
 const uint8_t refresh_rate = 0x04;

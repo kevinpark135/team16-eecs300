@@ -57,4 +57,21 @@ inline bool valid_reading(const VL53L5CX_ResultsData &data, int zone) {
   return data.nb_target_detected[zone] > 0 &&
          (status == 5 || status == 9) && data.distance_mm[zone] >= min_distance_mm;
 }
+
+// The tracker and the serial grid share the last successful reading.
+struct Frame {
+  int distances[zone_count] = {};
+  bool valid[zone_count] = {};
+
+  void update(const VL53L5CX_ResultsData &data) {
+    for (int row = 0; row < grid_size; ++row) {
+      for (int col = 0; col < grid_size; ++col) {
+        const int cell = row * grid_size + col;
+        const int zone = raw_zone(row, col);
+        distances[cell] = data.distance_mm[zone];
+        valid[cell] = valid_reading(data, zone);
+      }
+    }
+  }
+};
 } // namespace lidar

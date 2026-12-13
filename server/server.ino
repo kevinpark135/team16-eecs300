@@ -3,8 +3,6 @@
 #include <esp_system.h>
 #include "../integrated/src/wireless/WirelessCommunication.h"
 
-using namespace std;
-
 class ServerState {
  public:
   const telemetry::Status &latest() const { return status; }
@@ -13,41 +11,40 @@ class ServerState {
     return status.boot != 0 && now - received_at <= wireless_config::stale_ms;
   }
 
-  bool counts_available(uint32_t now) const { return online(now) && !rebooting; }
+  bool counts_available(uint32_t now) const {
+    return online(now) && reset != Reset::Rebooting;
+  }
 
   // REQUIRES: next passed parse_status, including its nonzero boot ID.
   // EFFECTS: Replace the snapshot only when fresh. A new boot ends any old reset.
   void accept(const telemetry::Status &next, uint32_t now) {
     if (next.boot != status.boot) {
-      pending = false;
-      rebooting = false;
+      reset = Reset::Idle;
     } else if (static_cast<int32_t>(next.sequence - status.sequence) <= 0) {
       return;
     }
     status = next;
     received_at = now;
-    if (pending && status.command_server == command.server && status.command_id == command.id &&
-        status.last_action == command.action) {
-      pending = false;
-      rebooting = command.action == 'R';
+    if (reset == Reset::Pending && status.command_server == command.server &&
+        status.command_id == command.id && status.last_action == command.action) {
+      reset = command.action == 'R' ? Reset::Rebooting : Reset::Idle;
     }
   }
 
   bool request(char action, uint32_t server, uint32_t id, uint32_t now) {
-    if (!telemetry::valid_action(action) || !counts_available(now) || pending) { return false; }
+    if (!telemetry::valid_action(action) || !online(now) || reset != Reset::Idle) { return false; }
     command = {server, id, status.boot, action, status.uptime_ms + wireless_config::command_timeout_ms};
     command_at = now;
-    pending = true;
+    reset = Reset::Pending;
     return true;
   }
 
   // EFFECTS: Expire unanswered requests, or return the same command for retry.
   bool pending_command(uint32_t now, telemetry::Command &result) {
     if (now - command_at >= wireless_config::command_timeout_ms) {
-      pending = false;
-      rebooting = false;
+      reset = Reset::Idle;
     }
-    if (!pending) { return false; }
+    if (reset != Reset::Pending) { return false; }
     result = command;
     return true;
   }
@@ -55,19 +52,20 @@ class ServerState {
  private:
   telemetry::Status status;
   telemetry::Command command;
-  bool pending = false, rebooting = false;
+  enum class Reset { Idle, Pending, Rebooting };
+  Reset reset = Reset::Idle;
   uint32_t received_at = 0, command_at = 0;
 };
 
 WiFiServer server(wireless_config::port);
 WiFiClient client;
-telemetry::LineBuffer input;
 ServerState state;
 bool debug_mode = false;
-uint32_t server_boot = 0, next_id = 0;
-uint32_t connected_at = 0, last_display = 0, last_retry = 0;
+uint32_t server_boot = 0;
+uint32_t last_display = 0, last_retry = 0;
 
 void read_commands() {
+  static uint32_t next_id = 0;
   while (Serial.available() > 0) {
     const char key = static_cast<char>(Serial.read());
     const uint32_t now = millis();
@@ -85,6 +83,8 @@ void read_commands() {
 }
 
 void receive_status() {
+  static telemetry::LineBuffer input;
+  static uint32_t connected_at = 0;
   if (!client.connected()) {
     client.stop();
     client = server.accept();
@@ -140,7 +140,7 @@ void setup() {
   server_boot = esp_random();
   if (server_boot == 0) { server_boot = 1; }
   WiFi.mode(WIFI_AP);
-  const IPAddress address(192, 168, 4, 1);
+  const IPAddress address(wireless_config::server_ip);
   if (!WiFi.softAPConfig(address, address, IPAddress(255, 255, 255, 0)) ||
       !WiFi.softAP(wireless_config::ssid, wireless_config::password, 1, false, 1)) {
     Serial.println("[error] Could not start the server Wi-Fi network.");

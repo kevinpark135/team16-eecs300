@@ -17,8 +17,6 @@
 #include <cstddef>
 #include "MLX90640_I2C_Driver.h"
 
-using namespace std;
-
 namespace {
 const unsigned int status_register = 0x8000;
 const unsigned int read_bytes = 32;
@@ -41,13 +39,13 @@ int MLX90640_I2CRead(uint8_t device_address, unsigned int start_address,
     if (chunk_words > read_bytes / 2) {
       chunk_words = read_bytes / 2;
     }
-    const unsigned int chunk_bytes = chunk_words * 2;
+    const std::size_t chunk_bytes = chunk_words * 2;
     Wire.beginTransmission(device_address);
     write_word(static_cast<uint16_t>(start_address));
     if (Wire.endTransmission(false) != 0) {
       return -1;
     }
-    const size_t received = Wire.requestFrom(device_address, static_cast<size_t>(chunk_bytes));
+    const std::size_t received = Wire.requestFrom(device_address, chunk_bytes);
     if (received != chunk_bytes || Wire.available() < static_cast<int>(chunk_bytes)) {
       return -3;
     }
