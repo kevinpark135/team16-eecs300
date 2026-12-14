@@ -4,19 +4,20 @@ Room Occupancy Tracker
 Setup and Use
 -------------
 
-We built our tracker with two ESP32s. One reads the LiDAR and thermal
-camera, and the other shows the room count. We built both sketches in
-Arduino IDE using version 3.3.12 of esp32 by Espressif Systems, with ESP32
-Dev Module selected. To run our setup, install that board package and keep
-integrated/ and server/ side by side. The sensor libraries are already in
-integrated/src/.
+The doorway unit uses an ESP32 to process LiDAR and thermal readings and
+send the entry, exit, and occupancy totals over Wi-Fi. A second ESP32
+displays those totals and sends reset commands back to the doorway unit.
+
+Both sketches were built in Arduino IDE with esp32 by Espressif Systems
+version 3.3.12 and ESP32 Dev Module selected. Keep integrated/ and server/
+side by side. The sensor libraries are included in integrated/src/.
 
 Wiring the Sensor ESP32
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-We connected a VL53L7CX LiDAR on an ST SATEL-VL53L7 board and an MLX90640
-thermal camera to the ESP32 running integrated.ino. We put both sensors on
-the same I²C bus, so they share the SDA and SCL pins.
+Connect the VL53L7CX LiDAR on the ST SATEL-VL53L7 board and the MLX90640
+thermal camera to the ESP32 running integrated.ino. The two sensors share
+the SDA and SCL lines of the I²C bus and use separate addresses.
 
 VL53L7CX Pin  MLX90640 Pin  Sensor ESP32 Pin
 ------------  ------------  ----------------
@@ -25,25 +26,26 @@ SCL           SCL           GPIO22
 LPn           —             GPIO19
 GND           GND           GND
 
-We used the Right LiDAR connector on our PCB, which routes LPn to GPIO19.
-When you mount the board, face the components toward the floor and point the
-ESP32 antenna toward the IN side of the doorway.
+On the team PCB, the Right LiDAR connector routes LPn to GPIO19. Mount the
+PCB with its components facing the floor and the ESP32 antenna pointing
+toward the IN side of the doorway.
 
-Use the supply voltage specified for each sensor module. We connect the
-server ESP32 to a computer over serial to read the count and send commands.
+Use the supply voltage specified for each sensor module. Connect the
+server ESP32 to a computer to read the totals and send commands over
+serial.
 
 Uploading and Running
 ~~~~~~~~~~~~~~~~~~~~~
 
-1. We start with the server so its Wi-Fi network is ready for the sensor
-   board. Open server/server.ino, select the server ESP32's port, and upload
-   the sketch.
-2. Open integrated/integrated.ino, select the sensor ESP32's port, and
-   upload it. Keep the doorway empty so both sensors can learn what it looks
-   like with nobody there.
-3. Open the server's Serial Monitor at 115200 baud. The sensor board joins
-   the Wi-Fi network on its own, and the server shows IN, OUT, and OCCUPANCY
-   on one line.
+1. Select the server ESP32's port in Arduino IDE and upload
+   server/server.ino first so its Wi-Fi network is ready when the sensor
+   board starts.
+2. Switch to the sensor ESP32's port and upload integrated/integrated.ino.
+   Keep the doorway empty during startup so the LiDAR can measure the
+   floor and the camera can record the background temperature.
+3. Open the server's Serial Monitor at 115200 baud. Once the sensor board
+   joins the network, the server displays IN, OUT, and OCCUPANCY on one
+   line.
 
 Server command   Action
 --------------   ---------------------------------------
@@ -52,8 +54,8 @@ D                Show IN, OUT, and OCCUPANCY
 r                Reset counts
 R                Reboot the sensor ESP32 and recalibrate
 
-When we want to see what the LiDAR is picking up, we press g in the sensor
-board's Serial Monitor to show or hide the grid.
+The sensor board's Serial Monitor also accepts g to show or hide the LiDAR
+distance grid.
 
 Directory Structure
 -------------------
@@ -95,33 +97,32 @@ Understanding the Code
 Suggested Reading Order
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-The easiest way to see how the pieces fit is to follow one person through
-the doorway and watch how that trip becomes a count on the server.
+Start at the sensor sketch and follow a crossing through the two sensor
+readings, the counting decision, and the server display.
 
-1. Start with integrated.ino. In setup(), we start both sensors. In loop(),
-   we read them as new data comes in, check for crossings, and send out the
-   updated count.
-2. Follow the LiDAR readings. From read_lidar(), look at how lidarCommon.hpp
-   puts the distances into an 8x8 grid. Then read process_frame() in
-   directionCounter.hpp. We track each object's center as it moves across
-   the grid. A trip from the top (A) to the bottom (B) is an entry, and B to
-   A is an exit.
-3. See what the thermal camera adds. In read_thermal(), we use
-   thermalCamera.cpp to assemble an image from two parts. Then
-   blobDetector.hpp counts the warm patches in that image. Both sensors use
-   collect_region() in regions.hpp to group neighboring cells into patches.
-4. See how we decide what counts. Start with lidar_frame() and
-   thermal_frame() in passageCounter.hpp. They show what each sensor
-   contributes before update() decides which trips count. We check pending
-   trips before reading the sensors and check again afterward so a new
-   camera image can confirm a trip in the same pass through loop(). An
-   accepted entry adds one to IN and OCCUPANCY. The timing settings are in
-   systemConfig.hpp.
-5. Follow the totals to the server. Back in integrated.ino, report_status()
-   prepares the latest counts. WirelessCommunication.cpp sends them over
-   Wi-Fi, and server.ino prints them. Reset requests travel back to the
-   sensor board. Both boards use the messages defined in
-   WirelessCommunication.h.
+1. integrated.ino ties the two sensors together. setup() initializes them.
+   In loop(), the ESP32 checks for new readings, processes pending
+   crossings, and publishes the latest totals.
+2. read_lidar() uses lidarCommon.hpp to arrange the distances in an 8 × 8
+   grid. The tracker in directionCounter.hpp follows the center of each
+   detected object across frames. A crossing from the top of the grid
+   (zone A) to the bottom (zone B) is an entry candidate. Travel from B
+   to A produces an exit candidate.
+3. read_thermal() uses thermalCamera.cpp to assemble the two halves of a
+   temperature image. blobDetector.hpp counts warm regions in the complete
+   image. Both detectors use collect_region() in regions.hpp to group
+   neighboring cells.
+4. In passageCounter.hpp, lidar_frame() receives crossing candidates and
+   thermal_frame() records the number of warm regions. update() checks
+   pending crossings before and after the sensor reads so a new image can
+   confirm a crossing in the same pass through loop(). When the two-second
+   window closes without thermal confirmation, the counter can still accept
+   a regular crossing if LiDAR observed the full path and both sensors still
+   have usable readings. systemConfig.hpp defines the timing.
+5. report_status() in integrated.ino passes the totals to
+   WirelessCommunication.cpp, which sends them over Wi-Fi. server.ino
+   displays the totals and sends reset requests back to the sensor board.
+   WirelessCommunication.h defines the messages shared by both sketches.
 
 Main File Roles
 ~~~~~~~~~~~~~~~
@@ -155,17 +156,18 @@ Libraries and Sources
 ---------------------
 
 - SparkFun Electronics, SparkFun VL53L5CX Arduino Library, version 1.0.3.
-  We use this library and its STMicroelectronics ranging driver to read
-  the VL53L7CX. The source is in integrated/src/lidar/sparkfun/.
-  License notices are in integrated/src/lidar/sparkfun/LICENSE.md.
+  The LiDAR sketch uses the bundled SparkFun library and STMicroelectronics
+  ranging driver to read the VL53L7CX. The source and license notices are in
+  integrated/src/lidar/sparkfun/. See integrated/src/lidar/sparkfun/LICENSE.md.
   https://github.com/sparkfun/SparkFun_VL53L5CX_Arduino_Library
 
-- Melexis N.V., MLX90640 Library. We use it to turn the camera readings into
-  temperatures. Our copy in integrated/src/thermal/ includes changes so the
-  ESP32 can keep reading the LiDAR while it waits for thermal data, plus our
-  ESP32 I²C driver. The Apache 2.0 license is in integrated/src/thermal/LICENSE.
+- Melexis N.V., MLX90640 Library. The library converts raw camera readings
+  to temperatures. The copy in integrated/src/thermal/ includes Team 16's
+  ESP32 I²C driver and changes that let the ESP32 keep reading the LiDAR
+  while waiting for the next thermal subpage. The Apache 2.0 license is in
+  integrated/src/thermal/LICENSE.
   https://github.com/melexis/mlx90640-library
 
 - Espressif Systems, Arduino core for ESP32, version 3.3.12. Both sketches
-  use this board package for Arduino, Wire, Wi-Fi, and FreeRTOS.
+  use the Arduino, Wire, Wi-Fi, and FreeRTOS APIs from this board package.
   https://github.com/espressif/arduino-esp32/releases/tag/3.3.12
