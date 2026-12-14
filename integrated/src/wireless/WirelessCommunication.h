@@ -1,4 +1,5 @@
-#pragma once
+#ifndef TEAM16_EECS300_INTEGRATED_SRC_WIRELESS_WIRELESSCOMMUNICATION_H
+#define TEAM16_EECS300_INTEGRATED_SRC_WIRELESS_WIRELESSCOMMUNICATION_H
 
 #include <stdint.h>
 #include <cstdio>
@@ -266,3 +267,5 @@ bool init_wifi_task(uint32_t boot);
 void update_shared_status(const telemetry::Status &status);
 // Take one server command; the sensor loop applies it.
 bool read_server_command(telemetry::Command &command);
+
+#endif // TEAM16_EECS300_INTEGRATED_SRC_WIRELESS_WIRELESSCOMMUNICATION_H

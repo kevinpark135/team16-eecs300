@@ -1,4 +1,5 @@
-#pragma once
+#ifndef TEAM16_EECS300_INTEGRATED_SRC_LIDAR_LIDARCOMMON_HPP
+#define TEAM16_EECS300_INTEGRATED_SRC_LIDAR_LIDARCOMMON_HPP
 
 #include <Wire.h>
 #include "directionSettings.hpp"
@@ -84,3 +85,5 @@ struct Frame {
   }
 };
 } // namespace lidar
+
+#endif // TEAM16_EECS300_INTEGRATED_SRC_LIDAR_LIDARCOMMON_HPP

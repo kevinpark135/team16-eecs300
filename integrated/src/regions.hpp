@@ -1,4 +1,5 @@
-#pragma once
+#ifndef TEAM16_EECS300_INTEGRATED_SRC_REGIONS_HPP
+#define TEAM16_EECS300_INTEGRATED_SRC_REGIONS_HPP
 
 /*
  * Both sensors mark cells in a flat array called mask. LiDAR marks objects
@@ -36,3 +37,5 @@ inline int collect_region(bool mask[], int width, int height, int start, int cel
   }
   return count;
 }
+
+#endif // TEAM16_EECS300_INTEGRATED_SRC_REGIONS_HPP

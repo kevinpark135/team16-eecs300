@@ -1,4 +1,5 @@
-#pragma once
+#ifndef TEAM16_EECS300_INTEGRATED_SRC_THERMAL_THERMALCAMERA_HPP
+#define TEAM16_EECS300_INTEGRATED_SRC_THERMAL_THERMALCAMERA_HPP
 
 #include "MLX90640_API.h"
 #include <stdint.h>
@@ -25,3 +26,5 @@ class ThermalCamera {
   int first_page = -1;
   uint32_t started_at = 0;
 };
+
+#endif // TEAM16_EECS300_INTEGRATED_SRC_THERMAL_THERMALCAMERA_HPP

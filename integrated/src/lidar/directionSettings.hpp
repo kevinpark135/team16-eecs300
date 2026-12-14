@@ -1,4 +1,5 @@
-#pragma once
+#ifndef TEAM16_EECS300_INTEGRATED_SRC_LIDAR_DIRECTIONSETTINGS_HPP
+#define TEAM16_EECS300_INTEGRATED_SRC_LIDAR_DIRECTIONSETTINGS_HPP
 
 #include <stdint.h>
 
@@ -35,3 +36,5 @@ inline int raw_zone(int row, int col) {
   return col * grid_size + (grid_size - 1 - row);
 }
 } // namespace lidar
+
+#endif // TEAM16_EECS300_INTEGRATED_SRC_LIDAR_DIRECTIONSETTINGS_HPP

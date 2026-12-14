@@ -15,7 +15,8 @@
 
 */
 // Team 16 adapted this driver for the shared ESP32 bus and 32-byte reads.
-#pragma once
+#ifndef TEAM16_EECS300_INTEGRATED_SRC_THERMAL_MLX90640_I2C_DRIVER_H
+#define TEAM16_EECS300_INTEGRATED_SRC_THERMAL_MLX90640_I2C_DRIVER_H
 
 #include <stdint.h>
 
@@ -28,3 +29,5 @@ int MLX90640_I2CRead(uint8_t device_address, unsigned int start_address,
                      unsigned int word_count, uint16_t *data);
 // EFFECTS: Returns 0 on success, or -1/-2/-3 for bus/readback/read errors.
 int MLX90640_I2CWrite(uint8_t device_address, unsigned int write_address, uint16_t data);
+
+#endif // TEAM16_EECS300_INTEGRATED_SRC_THERMAL_MLX90640_I2C_DRIVER_H

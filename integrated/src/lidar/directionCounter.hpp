@@ -1,4 +1,5 @@
-#pragma once
+#ifndef TEAM16_EECS300_INTEGRATED_SRC_LIDAR_DIRECTIONCOUNTER_HPP
+#define TEAM16_EECS300_INTEGRATED_SRC_LIDAR_DIRECTIONCOUNTER_HPP
 
 #include "../regions.hpp"
 #include "counterTypes.hpp"
@@ -329,3 +330,5 @@ class Tracker {
   }
 };
 } // namespace lidar
+
+#endif // TEAM16_EECS300_INTEGRATED_SRC_LIDAR_DIRECTIONCOUNTER_HPP

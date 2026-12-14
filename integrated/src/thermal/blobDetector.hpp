@@ -1,4 +1,5 @@
-#pragma once
+#ifndef TEAM16_EECS300_INTEGRATED_SRC_THERMAL_BLOBDETECTOR_HPP
+#define TEAM16_EECS300_INTEGRATED_SRC_THERMAL_BLOBDETECTOR_HPP
 
 #include "../regions.hpp"
 #include <algorithm>
@@ -178,3 +179,5 @@ class BlobDetector {
   }
 };
 } // namespace thermal
+
+#endif // TEAM16_EECS300_INTEGRATED_SRC_THERMAL_BLOBDETECTOR_HPP

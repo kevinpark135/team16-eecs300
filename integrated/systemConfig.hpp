@@ -1,4 +1,5 @@
-#pragma once
+#ifndef TEAM16_EECS300_INTEGRATED_SYSTEMCONFIG_HPP
+#define TEAM16_EECS300_INTEGRATED_SYSTEMCONFIG_HPP
 
 #include <stdint.h>
 
@@ -20,3 +21,5 @@ const uint32_t lidar_fresh_ms = 500;
 const int stable_frames = 2;      // Consecutive images with the same warm spot count.
 const long initial_occupancy = 0; // People already inside at startup or reset.
 } // namespace settings
+
+#endif // TEAM16_EECS300_INTEGRATED_SYSTEMCONFIG_HPP

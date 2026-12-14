@@ -1,4 +1,5 @@
-#pragma once
+#ifndef TEAM16_EECS300_INTEGRATED_SRC_LIDAR_COUNTERTYPES_HPP
+#define TEAM16_EECS300_INTEGRATED_SRC_LIDAR_COUNTERTYPES_HPP
 
 #include "directionSettings.hpp"
 
@@ -95,3 +96,5 @@ struct Track {
   }
 };
 } // namespace lidar
+
+#endif // TEAM16_EECS300_INTEGRATED_SRC_LIDAR_COUNTERTYPES_HPP

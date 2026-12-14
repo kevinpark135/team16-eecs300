@@ -1,4 +1,5 @@
-#pragma once
+#ifndef TEAM16_EECS300_INTEGRATED_PASSAGECOUNTER_HPP
+#define TEAM16_EECS300_INTEGRATED_PASSAGECOUNTER_HPP
 
 #include "src/lidar/counterTypes.hpp"
 #include "systemConfig.hpp"
@@ -263,3 +264,5 @@ class PassageCounter {
   }
 };
 } // namespace passage
+
+#endif // TEAM16_EECS300_INTEGRATED_PASSAGECOUNTER_HPP
