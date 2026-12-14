@@ -12,8 +12,7 @@ version **3.3.12** and **ESP32 Dev Module** selected. Keep `integrated/` and
 
 ### Wiring the Sensor ESP32
 
-Connect the **VL53L7CX** LiDAR on the ST SATEL-VL53L7 board and the
-**MLX90640** thermal camera to the ESP32 running `integrated.ino`.
+Connect the **VL53L7CX** LiDAR and the **MLX90640** thermal camera to the ESP32 running `integrated.ino`.
 The two sensors share the SDA and SCL lines of the I²C bus and use separate
 addresses.
 
