@@ -39,7 +39,9 @@ class Tracker {
     find_regions(distances, valid);
     if (overflow()) {
       // With more objects than tracks, choosing just two could mix up their paths.
-      for (Track &track : tracks) { track.miss(); }
+      for (Track &track : tracks) {
+        track.miss();
+      }
       return events;
     }
     update_tracks(now, events);
@@ -73,20 +75,30 @@ class Tracker {
       }
     }
     ++frames;
-    if (!calibrated()) { return; }
+    if (!calibrated()) {
+      return;
+    }
     for (int i = 0; i < zone_count; ++i) {
-      if (floor_known(i)) { floor_mm[i] /= samples[i]; }
+      if (floor_known(i)) {
+        floor_mm[i] /= samples[i];
+      }
     }
   }
 
-  bool foreground(int cell, int distance) const {
-    /*
-     * Compare with the same cell in the empty doorway. If too few readings
-     * were usable at startup, fall back to a fixed distance from the sensor.
-     */
-    if (distance < min_distance_mm) { return false; }
-    if (floor_known(cell)) { return floor_mm[cell] - distance >= min_rise_mm; }
-    return distance <= max_distance_mm;
+  /*
+   * Mark cells closer than the empty floor. Use a fixed distance where
+   * too few startup readings were valid to learn the floor height.
+   */
+  void mark_foreground(const int distances[], const bool valid[], bool mask[]) const {
+    for (int i = 0; i < zone_count; ++i) {
+      if (!valid[i] || distances[i] < min_distance_mm) {
+        mask[i] = false;
+      } else if (floor_known(i)) {
+        mask[i] = floor_mm[i] - distances[i] >= min_rise_mm;
+      } else {
+        mask[i] = distances[i] <= max_distance_mm;
+      }
+    }
   }
 
   /*
@@ -111,29 +123,36 @@ class Tracker {
 
   void find_regions(const int distances[], const bool valid[]) {
     bool mask[zone_count];
-    for (int i = 0; i < zone_count; ++i) {
-      mask[i] = valid[i] && foreground(i, distances[i]);
-    }
+    mark_foreground(distances, valid, mask);
 
     regions = 0;
     int small_count = 0;
     Detection small;
     int cells[zone_count];
     for (int i = 0; i < zone_count; ++i) {
-      if (!mask[i]) { continue; }
+      if (!mask[i]) {
+        continue;
+      }
       const int size = collect_region(mask, grid_size, grid_size, i, cells);
       if (size >= min_cells) {
         ++regions;
-        if (overflow()) { return; }
+        if (overflow()) {
+          return;
+        }
         objects[regions - 1] = centroid(cells, size, distances);
       } else if (size == small_cells && distant_cell(cells[0], distances) &&
                  distant_cell(cells[1], distances)) {
         ++small_count;
-        if (small_count == 1) { small = centroid(cells, size, distances); }
+        if (small_count == 1) {
+          small = centroid(cells, size, distances);
+        }
       }
     }
-    // Admit one distant two-cell target only in an otherwise clear doorway.
-    if (regions == 0 && small_count == 1 && !(tracks[0].active() && tracks[1].active())) {
+
+    // A lone two-cell patch may be a person. Ignore it when tracking two people.
+    const bool only_one_small_patch = regions == 0 && small_count == 1;
+    const bool both_tracks_active = tracks[0].active() && tracks[1].active();
+    if (only_one_small_patch && !both_tracks_active) {
       objects[0] = small;
       regions = 1;
     }
@@ -147,109 +166,165 @@ class Tracker {
    * A match can be near that estimate or near the last sighting if it stopped.
    * Smaller scores are better. A score of -1 rules out the match.
    */
-  float match_cost(const Track &track, const Detection &pos, uint32_t now) const {
-    if (!track.active()) { return -1; }
+  float match_cost(const Track &track, const Detection &position, uint32_t now) const {
+    if (!track.active()) {
+      return -1;
+    }
+
     const float elapsed = now - track.last_seen;
-    const float dx = pos.x - (track.last.x + track.vx * elapsed);
-    const float dy = pos.y - (track.last.y + track.vy * elapsed);
-    const float last_dx = pos.x - track.last.x;
-    const float last_dy = pos.y - track.last.y;
-    const float cost = dx * dx + dy * dy;
-    const float limit = match_radius * match_radius;
-    if (cost <= limit || last_dx * last_dx + last_dy * last_dy <= limit) { return cost; }
+    const float predicted_x = track.last_position.x + track.vx * elapsed;
+    const float predicted_y = track.last_position.y + track.vy * elapsed;
+    const float dx = position.x - predicted_x;
+    const float dy = position.y - predicted_y;
+    const float prediction_error = dx * dx + dy * dy;
+
+    const float last_dx = position.x - track.last_position.x;
+    const float last_dy = position.y - track.last_position.y;
+    const float distance_moved_squared = last_dx * last_dx + last_dy * last_dy;
+    const float radius_squared = match_radius * match_radius;
+    if (prediction_error <= radius_squared || distance_moved_squared <= radius_squared) {
+      return prediction_error;
+    }
     return -1;
   }
 
   /*
-   * MODIFIES: match holds the chosen detection for each track, or -1 for a miss.
-   * EFFECTS: Maximize matches, then minimize prediction error. Return true
-   *          if both tracks could explain a single observation.
+   * EFFECTS: Match as many tracks as possible. Break ties by choosing the
+   *          smallest total prediction error. Unmatched tracks keep no_match.
    */
-  bool match_tracks(uint32_t now, int match[]) const {
+  MatchResult match_tracks(uint32_t now) const {
+    MatchResult result;
+    if (regions == 0) {
+      return result;
+    }
+
     float costs[max_objects][max_objects];
-    for (int i = 0; i < max_objects; ++i) {
-      for (int j = 0; j < regions; ++j) {
-        costs[i][j] = match_cost(tracks[i], objects[j], now);
+    for (int track = 0; track < max_objects; ++track) {
+      for (int object = 0; object < regions; ++object) {
+        costs[track][object] = match_cost(tracks[track], objects[object], now);
       }
     }
-    int best_count = -1;
+
+    result.ambiguous = regions == 1 && costs[0][0] >= 0 && costs[1][0] >= 0;
+    int best_count = 0;
     float best_cost = 0;
     /*
-     * Try each choice for track 0 (a) and track 1 (b). A detection can
-     * belong to only one track, but both tracks can miss at the same time.
+     * Try one detection for each track. Both tracks can miss, but they
+     * cannot use the same detection. A negative cost rules out a match.
      */
-    for (int a = -1; a < regions; ++a) {
-      const float cost_a = a < 0 ? 0 : costs[0][a];
-      if (cost_a < 0) { continue; }
-      for (int b = -1; b < regions; ++b) {
-        if (a >= 0 && a == b) { continue; }
-        const float cost_b = b < 0 ? 0 : costs[1][b];
-        if (cost_b < 0) { continue; }
-        const int matches = (a >= 0) + (b >= 0);
-        const float cost = cost_a + cost_b;
-        if (matches > best_count || (matches == best_count && cost < best_cost)) {
+    for (int first = no_match; first < regions; ++first) {
+      const float first_cost = first == no_match ? 0 : costs[0][first];
+      if (first_cost < 0) {
+        continue;
+      }
+      for (int second = no_match; second < regions; ++second) {
+        if (first != no_match && first == second) {
+          continue;
+        }
+        const float second_cost = second == no_match ? 0 : costs[1][second];
+        if (second_cost < 0) {
+          continue;
+        }
+
+        int matches = 0;
+        if (first != no_match) {
+          ++matches;
+        }
+        if (second != no_match) {
+          ++matches;
+        }
+        const float total_cost = first_cost + second_cost;
+        const bool wins_tiebreak = matches == best_count && total_cost < best_cost;
+        if (matches > best_count || wins_tiebreak) {
           best_count = matches;
-          best_cost = cost;
-          match[0] = a;
-          match[1] = b;
+          best_cost = total_cost;
+          result.object_index[0] = first;
+          result.object_index[1] = second;
         }
       }
     }
-    return regions == 1 && costs[0][0] >= 0 && costs[1][0] >= 0;
+    return result;
   }
 
   void update_tracks(uint32_t now, FrameEvents &events) {
-    int match[max_objects] = {-1, -1};
-    const bool ambiguous = match_tracks(now, match);
+    const MatchResult result = match_tracks(now);
     for (int i = 0; i < max_objects; ++i) {
-      if (match[i] < 0) { tracks[i].miss(); }
-      else { observe(tracks[i], objects[match[i]], now, ambiguous, events); }
-    }
-    // Give unmatched detections a new ID only if a track slot is free.
-    for (int i = 0; i < regions; ++i) {
-      if (i == match[0] || i == match[1]) { continue; }
-      for (Track &track : tracks) {
-        if (track.active()) { continue; }
-        track.id = next_id++;
-        if (next_id == 0) { next_id = 1; }
-        observe(track, objects[i], now, false, events);
-        break;
+      const int index = result.object_index[i];
+      if (index == no_match) {
+        tracks[i].miss();
+      } else {
+        observe(tracks[i], objects[index], now, result.ambiguous, events);
       }
+    }
+
+    for (int i = 0; i < regions; ++i) {
+      const bool already_matched = i == result.object_index[0] || i == result.object_index[1];
+      if (!already_matched) {
+        start_track(objects[i], now, events);
+      }
+    }
+  }
+
+  // Give a new detection an ID only if a track slot is free.
+  void start_track(const Detection &position, uint32_t now, FrameEvents &events) {
+    for (Track &track : tracks) {
+      if (track.active()) {
+        continue;
+      }
+      track.id = next_id++;
+      if (next_id == 0) {
+        next_id = 1; // ID zero marks an unused slot.
+      }
+      observe(track, position, now, false, events);
+      return;
     }
   }
 
   /*
-   * Seeing A then B gives a direction. Seeing A, the middle, and B without
-   * a gap also proves a full path. The same rule applies in reverse.
-   * If two tracks could match one patch, we lose that proof.
+   * A to B means entry and B to A means exit. A full path also requires
+   * seeing the middle without losing track of the person.
    */
-  void observe(Track &track, const Detection &pos, uint32_t now,
+  void observe(Track &track, const Detection &position, uint32_t now,
                bool ambiguous, FrameEvents &events) {
-    track.move_to(pos, now);
-    const bool small = pos.cells == small_cells;
-    if (small) { track.needs_heat = true; }
-    if (ambiguous) { track.path = Path::Incomplete; }
+    track.move_to(position, now);
+    const bool small_patch = position.cells == small_cells;
+    if (small_patch) {
+      track.used_small_patch = true;
+    }
+    // A patch that could belong to either track breaks the full path.
+    if (ambiguous) {
+      track.path_status = Path::Incomplete;
+    }
 
-    const Zone zone = pos.zone();
+    const Zone zone = position.zone();
     if (zone == Zone::Middle) {
-      if (track.path == Path::AtEndpoint) { track.path = Path::ThroughMiddle; }
+      if (track.path_status == Path::AtEndpoint) {
+        track.path_status = Path::ThroughMiddle;
+      }
       return;
     }
-    const bool crossed = track.start != Zone::Unknown && track.start != zone;
-    const bool full_path = track.path == Path::ThroughMiddle;
-    // A track that used a two-cell patch needs a full path and a camera check.
-    if (crossed && (!track.needs_heat || full_path)) {
-      const Direction direction = zone == Zone::B ? Direction::Enter : Direction::Exit;
-      events.crossings[events.count++] = {next_sequence++, track.id, direction,
-                                          full_path, track.needs_heat, track.departure_at};
+
+    const bool reached_other_side = track.start_zone != Zone::Unknown && track.start_zone != zone;
+    const bool full_path = track.path_status == Path::ThroughMiddle;
+    // A two-cell patch needs a full path here and a camera check in PassageCounter.
+    const bool path_ok = !track.used_small_patch || full_path;
+    if (reached_other_side && path_ok) {
+      Crossing &crossing = events.crossings[events.count];
+      crossing.sequence = next_sequence++;
+      crossing.track_id = track.id;
+      crossing.direction = zone == Zone::B ? Direction::Enter : Direction::Exit;
+      crossing.full_path = full_path;
+      crossing.used_small_patch = track.used_small_patch;
+      crossing.departure_time = track.departure_time;
+      ++events.count;
     }
 
     // Each endpoint can also start a return trip.
-    track.start = zone;
+    track.start_zone = zone;
     if (!ambiguous) {
-      track.path = Path::AtEndpoint;
-      track.needs_heat = small;
-      track.departure_at = now;
+      track.path_status = Path::AtEndpoint;
+      track.used_small_patch = small_patch;
+      track.departure_time = now;
     }
   }
 };

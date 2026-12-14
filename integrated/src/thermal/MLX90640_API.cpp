@@ -44,41 +44,41 @@ int MLX90640_DumpEE(uint8_t slaveAddr, uint16_t *eeData)
 }
 
 // Returns 2 when no subpage is ready; never waits for the next measurement.
-int MLX90640_TryGetFrameData(uint8_t slaveAddr, uint16_t *frameData)
+int MLX90640_TryGetFrameData(uint8_t device_address, uint16_t *frame_data)
 {
-    uint16_t statusRegister = 0;
-    int error = MLX90640_I2CRead(slaveAddr, 0x8000, 1, &statusRegister);
+    uint16_t status_register = 0;
+    int error = MLX90640_I2CRead(device_address, 0x8000, 1, &status_register);
     if (error != 0) { return error; }
-    if ((statusRegister & 0x0008) == 0) { return 2; }
+    if ((status_register & 0x0008) == 0) { return 2; }
 
     // Retry only if a newer subpage arrived during this transfer.
     for (int attempt = 0; attempt < 5; ++attempt)
     {
-        error = MLX90640_I2CWrite(slaveAddr, 0x8000, 0x0030);
+        error = MLX90640_I2CWrite(device_address, 0x8000, 0x0030);
         if (error != 0) { return error; }
-        error = MLX90640_I2CRead(slaveAddr, 0x0400, 832, frameData);
+        error = MLX90640_I2CRead(device_address, 0x0400, 832, frame_data);
         if (error != 0) { return error; }
-        error = MLX90640_I2CRead(slaveAddr, 0x8000, 1, &statusRegister);
+        error = MLX90640_I2CRead(device_address, 0x8000, 1, &status_register);
         if (error != 0) { return error; }
-        if ((statusRegister & 0x0008) == 0)
+        if ((status_register & 0x0008) == 0)
         {
-            uint16_t controlRegister = 0;
-            error = MLX90640_I2CRead(slaveAddr, 0x800D, 1, &controlRegister);
+            uint16_t control_register = 0;
+            error = MLX90640_I2CRead(device_address, 0x800D, 1, &control_register);
             if (error != 0) { return error; }
-            frameData[832] = controlRegister;
-            frameData[833] = statusRegister & 0x0001;
-            return frameData[833];
+            frame_data[832] = control_register;
+            frame_data[833] = status_register & 0x0001;
+            return frame_data[833];
         }
     }
     return -8;
 }
 
-int MLX90640_GetFrameData(uint8_t slaveAddr, uint16_t *frameData)
+int MLX90640_GetFrameData(uint8_t device_address, uint16_t *frame_data)
 {
     const unsigned long start = millis();
     while (true)
     {
-        const int status = MLX90640_TryGetFrameData(slaveAddr, frameData);
+        const int status = MLX90640_TryGetFrameData(device_address, frame_data);
         if (status != 2) { return status; }
         // Preserve the standalone sketch's bounded wait, including 0.5 Hz mode.
         if (millis() - start >= 2500UL) { return -9; }

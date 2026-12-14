@@ -21,7 +21,9 @@ class PassageCounter {
   int pending() const {
     int count = 0;
     for (const Group &group : groups) {
-      if (group.people > 0) { ++count; }
+      if (group.people > 0) {
+        ++count;
+      }
     }
     return count;
   }
@@ -29,8 +31,12 @@ class PassageCounter {
   // Keep calibration, live tracks and the last sequence number across a count reset.
   void reset_counts() {
     in_count = out_count = rejects = 0;
-    for (Group &group : groups) { group = Group{}; }
-    for (Evidence &item : evidence) { item = Evidence{}; }
+    for (Group &group : groups) {
+      group = Group{};
+    }
+    for (Evidence &item : evidence) {
+      item = Evidence{};
+    }
   }
 
   /*
@@ -38,7 +44,9 @@ class PassageCounter {
    * readings are too old, missing, or still changing.
    */
   int thermal_count(uint32_t now) const {
-    if (!thermal_fresh(now) || repeats < settings::stable_frames) { return -1; }
+    if (!thermal_fresh(now) || repeats < settings::stable_frames) {
+      return -1;
+    }
     return blobs;
   }
 
@@ -48,11 +56,17 @@ class PassageCounter {
    */
   void thermal_frame(int count, uint32_t now) {
     // Start over if the last reading is too old or the count has changed.
-    if (!thermal_fresh(now) || count != blobs) { repeats = 0; }
+    if (!thermal_fresh(now) || count != blobs) {
+      repeats = 0;
+    }
     thermal_at = now;
     blobs = count;
-    if (count < 0) { return; }
-    if (repeats < settings::stable_frames) { ++repeats; }
+    if (count < 0) {
+      return;
+    }
+    if (repeats < settings::stable_frames) {
+      ++repeats;
+    }
     if (repeats == settings::stable_frames && count >= 1 && count <= lidar::max_objects) {
       evidence[count - 1] = {true, now};
     }
@@ -65,18 +79,25 @@ class PassageCounter {
   void lidar_frame(const lidar::FrameEvents &events, bool valid, uint32_t now) {
     lidar_at = now;
     lidar_valid = valid;
-    if (!valid) { return; }
+    if (!valid) {
+      return;
+    }
     for (int i = 0; i < events.count && i < lidar::max_objects; ++i) {
       const lidar::Crossing &event = events.crossings[i];
-      if (event.direction == lidar::Direction::None || event.track_id == 0) { continue; }
+      if (event.direction == lidar::Direction::None || event.track_id == 0) {
+        continue;
+      }
       // Skip a crossing we already handled, even if the totals were just reset.
       if (has_sequence && static_cast<int32_t>(event.sequence - last_sequence) <= 0) {
         continue;
       }
       has_sequence = true;
       last_sequence = event.sequence;
-      if (event.needs_heat) { check_small(event, now); }
-      else { add_crossing(event, now); }
+      if (event.used_small_patch) {
+        check_small(event, now);
+      } else {
+        add_crossing(event, now);
+      }
     }
   }
 
@@ -87,22 +108,33 @@ class PassageCounter {
    * seen from one end through the middle to the other end can count.
    */
   void update(uint32_t now) {
-    const bool lidar_ok = lidar_valid && now - lidar_at <= settings::lidar_fresh_ms;
-    const bool thermal_ok = thermal_fresh(now) && blobs <= lidar::max_objects;
+    const bool lidar_ready = lidar_valid && now - lidar_at <= settings::lidar_fresh_ms;
+    const bool thermal_ready = thermal_fresh(now) && blobs <= lidar::max_objects;
+    const bool sensors_ready = lidar_ready && thermal_ready;
+
     for (Group &group : groups) {
       const uint32_t age = now - group.start;
-      if (group.people == 0 || age < settings::group_ms) { continue; }
+      const bool still_collecting = age < settings::group_ms;
+      if (group.people == 0 || still_collecting) {
+        continue;
+      }
 
-      const bool valid = lidar_ok && thermal_ok && !group.conflict;
-      if (age < settings::window_ms) {
-        // Leave the group in place if the next image could help.
-        if (!valid || !confirmed(group.people, now)) { continue; }
+      const bool deadline_reached = age >= settings::window_ms;
+      const bool can_count = sensors_ready && !group.conflict;
+      if (!deadline_reached) {
+        // Keep waiting if the next camera image could confirm the group.
+        if (!can_count || !confirmed(group.people, now)) {
+          continue;
+        }
         in_count += group.in;
         out_count += group.out;
-      } else if (valid) {
+      } else if (can_count) {
+        // At the deadline, count only trips seen through the middle.
         in_count += group.full_in;
         out_count += group.full_out;
-        if (group.full_in != group.in || group.full_out != group.out) { ++rejects; }
+        if (group.full_in != group.in || group.full_out != group.out) {
+          ++rejects;
+        }
       } else {
         ++rejects;
       }
@@ -132,10 +164,15 @@ class PassageCounter {
     // A return trip adds a crossing, but the same person needs only one blob.
     void record_id(uint32_t id) {
       for (int i = 0; i < people; ++i) {
-        if (ids[i] == id) { return; }
+        if (ids[i] == id) {
+          return;
+        }
       }
-      if (people == lidar::max_objects) { conflict = true; }
-      else { ids[people++] = id; }
+      if (people == lidar::max_objects) {
+        conflict = true;
+      } else {
+        ids[people++] = id;
+      }
     }
   };
 
@@ -160,7 +197,7 @@ class PassageCounter {
    */
   void check_small(const lidar::Crossing &event, uint32_t now) {
     const Evidence &one = evidence[0];
-    const bool after_departure = static_cast<int32_t>(one.time - event.departure_at) >= 0;
+    const bool after_departure = static_cast<int32_t>(one.time - event.departure_time) >= 0;
     const bool heat_ok = thermal_fresh(now) && blobs <= 1 && one.fresh(now) && after_departure;
     if (!event.full_path || !heat_ok) {
       ++rejects;
@@ -176,9 +213,13 @@ class PassageCounter {
    * Check recent stable counts, including those from before the group started.
    */
   bool confirmed(int people, uint32_t now) const {
-    if (repeats < settings::stable_frames) { return false; }
+    if (repeats < settings::stable_frames) {
+      return false;
+    }
     for (int count = people; count <= lidar::max_objects; ++count) {
-      if (evidence[count - 1].fresh(now)) { return true; }
+      if (evidence[count - 1].fresh(now)) {
+        return true;
+      }
     }
     return false;
   }
@@ -188,12 +229,16 @@ class PassageCounter {
     Group *free_slot = nullptr;
     for (Group &group : groups) {
       if (group.people == 0) {
-        if (!free_slot) { free_slot = &group; }
+        if (!free_slot) {
+          free_slot = &group;
+        }
       } else if (now - group.start < settings::group_ms) {
         return &group;
       }
     }
-    if (free_slot) { free_slot->start = now; }
+    if (free_slot) {
+      free_slot->start = now;
+    }
     return free_slot;
   }
 
@@ -206,10 +251,14 @@ class PassageCounter {
     group->record_id(event.track_id);
     if (event.direction == lidar::Direction::Enter) {
       ++group->in;
-      if (event.full_path) { ++group->full_in; }
+      if (event.full_path) {
+        ++group->full_in;
+      }
     } else {
       ++group->out;
-      if (event.full_path) { ++group->full_out; }
+      if (event.full_path) {
+        ++group->full_out;
+      }
     }
   }
 };
