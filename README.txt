@@ -15,11 +15,11 @@ side by side. The sensor libraries are included in integrated/src/.
 Wiring the Sensor ESP32
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-Connect the VL53L7CX LiDAR and the MLX90640 thermal camera to the ESP32
+Connect the VL53L7CX LiDAR and the MLX90641 thermal camera to the ESP32
 running integrated.ino. The two sensors share the SDA and SCL lines of
 the I²C bus and use separate addresses.
 
-VL53L7CX Pin  MLX90640 Pin  Sensor ESP32 Pin
+VL53L7CX Pin  MLX90641 Pin  Sensor ESP32 Pin
 ------------  ------------  ----------------
 SDA           SDA           GPIO21
 SCL           SCL           GPIO22
